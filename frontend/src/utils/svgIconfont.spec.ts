@@ -64,12 +64,33 @@ describe('normalizeSvgForIconfont', () => {
 
   it('warns on unsupported filter/gradient elements', () => {
     const complexSvg = `<svg viewBox="0 0 24 24">
-      <defs><linearGradient id="g1"><stop offset="0%" stop-color="#fff"/></linearGradient></defs>
+      <defs><linearGradient id="g1"><stop offset="0%" stop-color="#6ce694" stop-opacity="0.25"/></linearGradient></defs>
       <path d="M2 2h20v20H2z" fill="url(#g1)" />
     </svg>`
-    const res = normalizeSvgForIconfont(complexSvg)
+    const res = normalizeSvgForIconfont(complexSvg, { colorMode: 'keep' })
     expect(res.ok).toBe(true)
     expect(res.issues.some((i) => i.severity === 'warn' && i.code === 'gradient-ref')).toBe(true)
+    expect(res.outputSvg).toContain('fill="#6ce694"')
+    expect(res.outputSvg).toContain('fill-opacity="0.25"')
+  })
+
+  it('expands <use> translucent fills, 8-digit hex/rgba alpha, and Figma inside-stroke masks', () => {
+    const figmaMaskSvg = `<svg viewBox="0 0 14 14" fill="none">
+      <defs>
+        <path id="shape-1" d="M2 4L11 2L12 11L3 11Z" />
+      </defs>
+      <mask id="path-1-inside-1" fill="white">
+        <use xlink:href="#shape-1" />
+      </mask>
+      <use xlink:href="#shape-1" fill="#6CE69440" />
+      <path d="M2 4L11 2L12 11L3 11Z" stroke="#6CE694" stroke-width="2" mask="url(#path-1-inside-1)" />
+    </svg>`
+    const res = normalizeSvgForIconfont(figmaMaskSvg, { colorMode: 'keep', outlineStroke: true })
+    expect(res.ok).toBe(true)
+    expect(res.pathCount).toBe(2)
+    expect(res.outputSvg).toContain('fill="#6CE694"')
+    expect(res.outputSvg).toContain('fill-opacity="0.251"')
+    expect(res.issues.some((i) => i.code === 'expand-use')).toBe(true)
   })
 })
 

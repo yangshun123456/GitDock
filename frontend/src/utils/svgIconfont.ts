@@ -226,9 +226,8 @@ function extractStyleRules(node: XmlNode, rules: Map<string, Record<string, stri
       const decls = parseCssDeclarations(m[2])
       for (const sel of m[1].split(',')) {
         const s = sel.trim()
-        if (s.startsWith('.')) {
-          const cls = s.slice(1).trim()
-          rules.set(cls, { ...(rules.get(cls) || {}), ...decls })
+        if (s.startsWith('.') || s.startsWith('#') || /^[a-zA-Z]+$/.test(s)) {
+          rules.set(s, { ...(rules.get(s) || {}), ...decls })
         }
       }
     }
@@ -236,6 +235,71 @@ function extractStyleRules(node: XmlNode, rules: Map<string, Record<string, stri
   for (const child of node.children) {
     extractStyleRules(child, rules)
   }
+}
+
+function indexNodesById(node: XmlNode, map: Map<string, XmlNode>) {
+  if (node.attrs.id) {
+    map.set(node.attrs.id.trim(), node)
+  }
+  for (const child of node.children) {
+    indexNodesById(child, map)
+  }
+}
+
+function parseColorWithAlpha(raw: string): { color: string; alpha: number } {
+  const s = raw.trim()
+  if (!s) return { color: '', alpha: 1 }
+  // #RRGGBBAA
+  const hex8 = /^#([0-9a-fA-F]{6})([0-9a-fA-F]{2})$/.exec(s)
+  if (hex8) {
+    return { color: `#${hex8[1]}`, alpha: parseInt(hex8[2], 16) / 255 }
+  }
+  // #RGBA
+  const hex4 = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(s)
+  if (hex4) {
+    return {
+      color: `#${hex4[1]}${hex4[1]}${hex4[2]}${hex4[2]}${hex4[3]}${hex4[3]}`,
+      alpha: parseInt(`${hex4[4]}${hex4[4]}`, 16) / 255
+    }
+  }
+  // rgba(r, g, b, a) or rgb(r g b / a)
+  const rgba = /^rgba?\(\s*([\d.]+%?)\s*[,\s]\s*([\d.]+%?)\s*[,\s]\s*([\d.]+%?)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i.exec(s)
+  if (rgba) {
+    const ch = (v: string) => {
+      const n = v.endsWith('%') ? (parseFloat(v) / 100) * 255 : parseFloat(v)
+      return Math.max(0, Math.min(255, Math.round(n)))
+    }
+    const hex = (n: number) => n.toString(16).padStart(2, '0')
+    let alpha = 1
+    if (rgba[4] !== undefined) {
+      alpha = rgba[4].endsWith('%') ? parseFloat(rgba[4]) / 100 : parseFloat(rgba[4])
+      if (!Number.isFinite(alpha)) alpha = 1
+    }
+    return {
+      color: `#${hex(ch(rgba[1]))}${hex(ch(rgba[2]))}${hex(ch(rgba[3]))}`,
+      alpha: Math.max(0, Math.min(1, alpha))
+    }
+  }
+  return { color: s, alpha: 1 }
+}
+
+function resolveGradientFallback(urlVal: string, idMap: Map<string, XmlNode>): { color: string; alpha: number } {
+  const m = /url\(\s*['"]?#([^)'"]+)['"]?\s*\)/i.exec(urlVal)
+  if (!m) return { color: '#000000', alpha: 1 }
+  const gradNode = idMap.get(m[1])
+  if (!gradNode) return { color: '#000000', alpha: 1 }
+  const stop = gradNode.children.find((c) => c.tag === 'stop')
+  if (!stop) return { color: '#000000', alpha: 1 }
+  const styleDecls = stop.attrs.style ? parseCssDeclarations(stop.attrs.style) : {}
+  const rawColor = styleDecls['stop-color'] || stop.attrs['stop-color'] || '#000000'
+  const rawOp = styleDecls['stop-opacity'] || stop.attrs['stop-opacity']
+  const parsed = parseColorWithAlpha(rawColor)
+  let op = parsed.alpha
+  if (rawOp) {
+    const v = rawOp.trim().endsWith('%') ? parseFloat(rawOp) / 100 : parseFloat(rawOp)
+    if (Number.isFinite(v)) op *= Math.max(0, Math.min(1, v))
+  }
+  return { color: parsed.color || '#000000', alpha: op }
 }
 
 // =========================================================================
@@ -865,12 +929,23 @@ function ptsToClosedSegs(pts: Point[]): AbsSeg[] {
   return segs
 }
 
+function polygonSignedArea(pts: Point[]): number {
+  let area = 0
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i]
+    const b = pts[(i + 1) % pts.length]
+    area += a.x * b.y - b.x * a.y
+  }
+  return area / 2
+}
+
 function expandStrokeToFill(
   segs: AbsSeg[],
   strokeWidth: number,
   linecap: string,
   linejoin: string,
-  miterLimit: number
+  miterLimit: number,
+  align: 'center' | 'inside' = 'center'
 ): AbsSeg[] {
   const halfW = strokeWidth / 2
   if (halfW <= 0.01) return []
@@ -904,6 +979,22 @@ function expandStrokeToFill(
       const normals: Point[] = []
       for (let i = 0; i < n; i++) {
         normals.push(unitNormal(pts[i], pts[(i + 1) % n]))
+      }
+      if (align === 'inside') {
+        // Figma inside-stroke mask: outer boundary stays on original polygon, inner boundary offsets inward by halfW.
+        // For screen coords (Y down), positive signed area is clockwise and unitNormal (-dy, dx) points inward (+1).
+        const inwardSide: 1 | -1 = polygonSignedArea(pts) >= 0 ? 1 : -1
+        const innerLoop: Point[] = []
+        for (let i = 0; i < n; i++) {
+          const prevN = normals[(i - 1 + n) % n]
+          const nextN = normals[i]
+          innerLoop.push(...offsetVertex(pts[i], prevN, nextN, halfW, inwardSide, linejoin, miterLimit))
+        }
+        const outerLoop = [...pts]
+        innerLoop.reverse()
+        out.push(...ptsToClosedSegs(outerLoop))
+        out.push(...ptsToClosedSegs(innerLoop))
+        continue
       }
       const leftLoop: Point[] = []
       const rightLoop: Point[] = []
@@ -993,11 +1084,18 @@ function resolveNodeStyle(
 ): InheritedStyle {
   const merged: Record<string, string> = {}
 
+  const tagRule = cssRules.get(node.tag)
+  if (tagRule) Object.assign(merged, tagRule)
+
   if (node.attrs.class) {
     for (const cls of node.attrs.class.split(/\s+/)) {
-      const r = cssRules.get(cls.trim())
+      const r = cssRules.get(`.${cls.trim()}`)
       if (r) Object.assign(merged, r)
     }
+  }
+  if (node.attrs.id) {
+    const idRule = cssRules.get(`#${node.attrs.id.trim()}`)
+    if (idRule) Object.assign(merged, idRule)
   }
   for (const [k, v] of Object.entries(node.attrs)) {
     merged[k.toLowerCase()] = v
@@ -1008,21 +1106,38 @@ function resolveNodeStyle(
 
   const parseNum = (val: string | undefined, fb: number) => {
     if (!val) return fb
-    const n = parseFloat(val)
+    const trimmed = val.trim()
+    const n = parseFloat(trimmed)
     return Number.isFinite(n) ? n : fb
   }
 
+  const parseOpacity = (val: string | undefined, fb: number) => {
+    if (!val) return fb
+    const trimmed = val.trim()
+    const n = parseFloat(trimmed)
+    if (!Number.isFinite(n)) return fb
+    return Math.max(0, Math.min(1, trimmed.endsWith('%') ? n / 100 : n))
+  }
+
+  const rawFill = merged['fill'] ?? parent.fill
+  const parsedFill = parseColorWithAlpha(rawFill)
+  const rawStroke = merged['stroke'] ?? parent.stroke
+  const parsedStroke = parseColorWithAlpha(rawStroke)
+
+  const baseFillOpacity = parseOpacity(merged['fill-opacity'], parent.fillOpacity)
+  const baseStrokeOpacity = parseOpacity(merged['stroke-opacity'], parent.strokeOpacity)
+
   return {
-    fill: merged['fill'] ?? parent.fill,
+    fill: parsedFill.color,
     fillRule: (merged['fill-rule'] || merged['clip-rule'] || parent.fillRule).toLowerCase(),
-    fillOpacity: parseNum(merged['fill-opacity'], parent.fillOpacity),
-    stroke: merged['stroke'] ?? parent.stroke,
+    fillOpacity: merged['fill'] !== undefined ? baseFillOpacity * parsedFill.alpha : baseFillOpacity,
+    stroke: parsedStroke.color,
     strokeWidth: parseNum(merged['stroke-width'], parent.strokeWidth),
     strokeLinecap: (merged['stroke-linecap'] || parent.strokeLinecap).toLowerCase(),
     strokeLinejoin: (merged['stroke-linejoin'] || parent.strokeLinejoin).toLowerCase(),
     strokeMiterlimit: parseNum(merged['stroke-miterlimit'], parent.strokeMiterlimit),
-    strokeOpacity: parseNum(merged['stroke-opacity'], parent.strokeOpacity),
-    opacity: parent.opacity * parseNum(merged['opacity'], 1),
+    strokeOpacity: merged['stroke'] !== undefined ? baseStrokeOpacity * parsedStroke.alpha : baseStrokeOpacity,
+    opacity: parent.opacity * parseOpacity(merged['opacity'], 1),
     display: (merged['display'] || parent.display).toLowerCase(),
     visibility: (merged['visibility'] || parent.visibility).toLowerCase()
   }
@@ -1119,6 +1234,9 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
     addIssue('style-tag', 'fixed', '已将 <style> 样式类内联解析并移除 <style> 标签')
   }
 
+  const idMap = new Map<string, XmlNode>()
+  indexNodesById(svgRoot, idMap)
+
   const baseStyle: InheritedStyle = {
     fill: '#000000',
     fillRule: '',
@@ -1150,7 +1268,20 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
   let expandedStrokes = 0
   let strippedColors = 0
 
-  const walk = (node: XmlNode, parentStyle: InheritedStyle, parentMatrix: Matrix) => {
+  let expandedUseCount = 0
+
+  const isInsideStrokeMask = (maskAttr: string | undefined): boolean => {
+    if (!maskAttr) return false
+    const m = /url\(\s*['"]?#([^)'"]+)['"]?\s*\)/i.exec(maskAttr)
+    if (!m) return false
+    const maskId = m[1]
+    if (/inside/i.test(maskId)) return true
+    const maskNode = idMap.get(maskId)
+    return Boolean(maskNode && maskNode.tag === 'mask' && maskNode.children.length === 1)
+  }
+
+  const walk = (node: XmlNode, parentStyle: InheritedStyle, parentMatrix: Matrix, activeMask = '', depth = 0) => {
+    if (depth > 16) return
     if (SKIP_CONTAINER_TAGS.has(node.tag)) {
       if (UNSUPPORTED_WARN_TAGS.has(node.tag)) {
         addIssue(
@@ -1183,6 +1314,24 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
       mat = mulMatrix(parentMatrix, parseTransform(node.attrs.transform))
     }
 
+    const nodeMask = node.attrs.mask || activeMask
+
+    // Resolve <use href="#id" /> / <use xlink:href="#id" />
+    if (node.tag === 'use') {
+      const href = (node.attrs.href || node.attrs['xlink:href'] || '').trim()
+      if (href.startsWith('#')) {
+        const refNode = idMap.get(href.slice(1))
+        if (refNode) {
+          expandedUseCount++
+          const ux = numAttr(node.attrs, 'x', 0)
+          const uy = numAttr(node.attrs, 'y', 0)
+          const useMat = ux !== 0 || uy !== 0 ? mulMatrix(mat, [1, 0, 0, 1, ux, uy]) : mat
+          walk(refNode, style, useMat, nodeMask, depth + 1)
+        }
+      }
+      return
+    }
+
     if (SHAPE_TAGS.has(node.tag)) {
       const hasFill = !isNoneColor(style.fill) && style.fillOpacity > 0.001
       const hasStroke = !isNoneColor(style.stroke) && style.strokeWidth > 0 && style.strokeOpacity > 0.001
@@ -1193,7 +1342,7 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
       }
 
       if (style.fill.startsWith('url(') || style.stroke.startsWith('url(')) {
-        addIssue('gradient-ref', 'warn', '检测到渐变/蒙版引用 (url(#...))，iconfont 字体模式不支持渐变，已按纯色回退')
+        addIssue('gradient-ref', 'warn', '检测到渐变引用 (url(#...))，iconfont 字体模式不支持渐变，已提取首色与透明度回退')
       }
 
       if (node.tag !== 'path') {
@@ -1207,11 +1356,18 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
       if (hasFill) {
         const d = serializeSegments(finalSegs, precision)
         if (d) {
+          let fillCol = style.fill
+          let fillAlpha = style.opacity * style.fillOpacity
+          if (style.fill.startsWith('url(')) {
+            const fb = resolveGradientFallback(style.fill, idMap)
+            fillCol = fb.color
+            fillAlpha *= fb.alpha
+          }
           emittedPaths.push({
             d,
-            fill: style.fill.startsWith('url(') ? '#000000' : style.fill,
+            fill: fillCol,
             fillRule: style.fillRule,
-            opacity: Math.max(0, Math.min(1, style.opacity * style.fillOpacity))
+            opacity: Math.max(0, Math.min(1, fillAlpha))
           })
         }
       }
@@ -1219,21 +1375,30 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
       if (hasStroke) {
         if (outlineStroke) {
           const scaledStrokeW = style.strokeWidth * avgScale(mat)
+          const strokeAlign = isInsideStrokeMask(nodeMask) ? 'inside' : 'center'
           const strokeSegs = expandStrokeToFill(
             finalSegs,
             scaledStrokeW,
             style.strokeLinecap,
             style.strokeLinejoin,
-            style.strokeMiterlimit
+            style.strokeMiterlimit,
+            strokeAlign
           )
           const d = serializeSegments(strokeSegs, precision)
           if (d) {
             expandedStrokes++
+            let strokeCol = style.stroke
+            let strokeAlpha = style.opacity * style.strokeOpacity
+            if (style.stroke.startsWith('url(')) {
+              const fb = resolveGradientFallback(style.stroke, idMap)
+              strokeCol = fb.color
+              strokeAlpha *= fb.alpha
+            }
             emittedPaths.push({
               d,
-              fill: style.stroke.startsWith('url(') ? '#000000' : style.stroke,
+              fill: strokeCol,
               fillRule: 'evenodd',
-              opacity: Math.max(0, Math.min(1, style.opacity * style.strokeOpacity))
+              opacity: Math.max(0, Math.min(1, strokeAlpha))
             })
           }
         } else {
@@ -1248,12 +1413,16 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
     }
 
     for (const child of node.children) {
-      walk(child, style, mat)
+      walk(child, style, mat, nodeMask, depth + 1)
     }
   }
 
   for (const child of svgRoot.children) {
-    walk(child, rootStyle, viewBoxMatrix)
+    walk(child, rootStyle, viewBoxMatrix, '', 0)
+  }
+
+  if (expandedUseCount > 0) {
+    addIssue('expand-use', 'fixed', `已展开 ${expandedUseCount} 处 <use> 复用路径引用（保留半透明填充与图层）`)
   }
 
   if (convertedShapes > 0) {
