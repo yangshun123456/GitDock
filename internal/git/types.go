@@ -1,0 +1,136 @@
+package git
+
+// RepoBrief summarizes a discovered local Git repository for workspace scanning.
+type RepoBrief struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+// RepoState describes the repository lifecycle state (normal vs in-progress merge/cherry-pick/rebase).
+type RepoState struct {
+	Mode           string   `json:"mode"` // normal | merging | cherry-picking | rebasing
+	ConflictFiles  []string `json:"conflictFiles"`
+	PendingMessage string   `json:"pendingMessage"`
+}
+
+// BranchInfo represents a local or remote branch reference.
+type BranchInfo struct {
+	Name      string `json:"name"`
+	FullName  string `json:"fullName"`
+	IsCurrent bool   `json:"isCurrent"`
+	IsRemote  bool   `json:"isRemote"`
+	Remote    string `json:"remote"`
+	Upstream  string `json:"upstream"`
+	Ahead     int    `json:"ahead"`
+	Behind    int    `json:"behind"`
+	Hash      string `json:"hash"`
+}
+
+// StashEntry represents a saved stash entry.
+type StashEntry struct {
+	Ref     string `json:"ref"`
+	Hash    string `json:"hash"`
+	Message string `json:"message"`
+	Time    string `json:"time"`
+	Date    string `json:"date"`
+}
+
+// ChangedFile represents a file entry in working tree, staging area, or commit details.
+type ChangedFile struct {
+	Path       string `json:"path"`
+	OldPath    string `json:"oldPath"`
+	Status     string `json:"status"` // M | A | D | R | ?? | U
+	Staged     bool   `json:"staged"`
+	Unstaged   bool   `json:"unstaged"`
+	Conflicted bool   `json:"conflicted"`
+}
+
+// RefBadge represents a branch/tag/HEAD decoration attached to a commit.
+type RefBadge struct {
+	Name     string `json:"name"`
+	FullName string `json:"fullName"`
+	Kind     string `json:"kind"` // head | local | remote | tag
+}
+
+// CommitNode represents a single commit in the commit graph.
+type CommitNode struct {
+	Hash         string     `json:"hash"`
+	ShortHash    string     `json:"shortHash"`
+	Parents      []string   `json:"parents"`
+	Author       string     `json:"author"`
+	Email        string     `json:"email"`
+	Timestamp    int64      `json:"timestamp"`
+	RelativeTime string     `json:"relativeTime"`
+	Subject      string     `json:"subject"`
+	Body         string     `json:"body"`
+	Refs         []RefBadge `json:"refs"`
+}
+
+// GraphFilter filters and paginates commit graph queries.
+type GraphFilter struct {
+	Refs    []string `json:"refs"`
+	Authors []string `json:"authors"`
+	Query   string   `json:"query"`
+	Limit   int      `json:"limit"`
+	Skip    int      `json:"skip"`
+}
+
+// GraphPageResult contains one page of commit nodes and pagination status.
+type GraphPageResult struct {
+	Commits []CommitNode `json:"commits"`
+	HasMore bool         `json:"hasMore"`
+}
+
+// RepoSnapshot bundles full repository state for a fast single round-trip UI update.
+type RepoSnapshot struct {
+	RepoPath       string          `json:"repoPath"`
+	RepoName       string          `json:"repoName"`
+	CurrentBranch  string          `json:"currentBranch"`
+	IsDetached     bool            `json:"isDetached"`
+	IsEmpty        bool            `json:"isEmpty"`
+	Upstream       string          `json:"upstream"`
+	Ahead          int             `json:"ahead"`
+	Behind         int             `json:"behind"`
+	Remotes        []string        `json:"remotes"`
+	State          RepoState       `json:"state"`
+	LocalBranches  []BranchInfo    `json:"localBranches"`
+	RemoteBranches []BranchInfo    `json:"remoteBranches"`
+	Stashes        []StashEntry    `json:"stashes"`
+	Tags           []string        `json:"tags"`
+	Authors        []string        `json:"authors"`
+	Changes        []ChangedFile   `json:"changes"`
+	Graph          GraphPageResult `json:"graph"`
+}
+
+// DiffLine represents a single line inside a diff hunk.
+type DiffLine struct {
+	OldLine int    `json:"oldLine"`
+	NewLine int    `json:"newLine"`
+	Type    string `json:"type"` // ctx | add | del
+	Content string `json:"content"`
+}
+
+// DiffHunk represents one unified diff hunk.
+type DiffHunk struct {
+	Header string     `json:"header"`
+	Lines  []DiffLine `json:"lines"`
+}
+
+// FileDiffResult represents parsed diff data for a file.
+type FileDiffResult struct {
+	Path     string     `json:"path"`
+	OldPath  string     `json:"oldPath"`
+	Status   string     `json:"status"`
+	IsBinary bool       `json:"isBinary"`
+	TooLarge bool       `json:"tooLarge"`
+	Hunks    []DiffHunk `json:"hunks"`
+}
+
+// OpResult reports the structured outcome of a Git write or sync operation.
+type OpResult struct {
+	Success bool   `json:"success"`
+	Code    string `json:"code"` // "" | auth_required | non_fast_forward | conflict | no_upstream | dirty_worktree | error
+	Message string `json:"message"`
+	Stdout  string `json:"stdout"`
+	Stderr  string `json:"stderr"`
+}

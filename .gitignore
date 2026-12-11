@@ -1,0 +1,15 @@
+# GitDock build & workspace ignores
+build/bin/
+build/darwin/
+build/windows/
+frontend/dist/
+frontend/node_modules/
+frontend/package.json.md5
+.superpowers/
+.idea/
+.DS_Store
+*.exe
+*.app
+*.dmg
+*.log
+release-artifacts/

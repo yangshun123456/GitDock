@@ -1,0 +1,598 @@
+import * as AppBindings from '../../wailsjs/go/main/App'
+import { EventsOn, OnFileDrop, OnFileDropOff } from '../../wailsjs/runtime/runtime'
+
+export interface ShellOption {
+  id: string
+  name: string
+  path: string
+}
+
+export interface EnvInfo {
+  os: string
+  gitVersion: string
+  gitError: string
+  defaultScanDir: string
+  shells: ShellOption[]
+}
+
+export type AIProtocol = 'openai' | 'anthropic' | 'gemini'
+
+export interface AIConfig {
+  protocol: AIProtocol | string
+  provider: string
+  baseUrl: string
+  apiKey: string
+  model: string
+  commitStyle: 'conventional-zh' | 'concise-zh' | 'conventional-en' | string
+}
+
+export interface AITestResult {
+  ok: boolean
+  protocol: string
+  model: string
+  latencyMs: number
+  message: string
+}
+
+export interface AICommitSuggestion {
+  summary: string
+  description: string
+  sourceMode: string
+}
+
+export interface AIReviewIssue {
+  severity: 'high' | 'medium' | 'low' | 'info' | string
+  file: string
+  title: string
+  detail: string
+  suggestion: string
+}
+
+export interface AIReviewReport {
+  overallRisk: 'low' | 'medium' | 'high' | string
+  summary: string
+  sourceMode: string
+  issues: AIReviewIssue[]
+}
+
+export interface AICommitExplanation {
+  hash: string
+  summary: string
+  highlights: string[]
+  impactModules: string[]
+  risks: string[]
+}
+
+export interface AIConflictResolveRequest {
+  filePath: string
+  oursLabel: string
+  theirsLabel: string
+  baseCode: string
+  oursCode: string
+  theirsCode: string
+  contextHint: string
+}
+
+export interface AIConflictSuggestion {
+  resolvedCode: string
+  explanation: string
+  strategy: string
+}
+
+export interface AIPlannedGitCommand {
+  args: string[]
+  displayCmd: string
+  explanation: string
+  riskLevel: 'safe' | 'medium' | 'high' | string
+}
+
+export interface AIActionPlan {
+  answer: string
+  readOnly: boolean
+  commands: AIPlannedGitCommand[]
+}
+
+export type PullStrategy = 'default' | 'ff-only' | 'rebase' | 'merge' | 'fetch'
+
+export interface AppState {
+  openRepos: string[]
+  activeRepo: string
+  theme: string
+  defaultScanDir: string
+  uiFontSize?: number
+  codeFontSize?: number
+  leftSidebarWidth?: number
+  rightPanelWidth?: number
+  defaultPullStrategy?: PullStrategy | string
+  neverCommitFiles?: Record<string, string[]>
+  ai?: AIConfig
+}
+
+export interface RepoBrief {
+  name: string
+  path: string
+}
+
+export interface RepoState {
+  mode: string
+  conflictFiles: string[]
+  pendingMessage: string
+}
+
+export interface BranchInfo {
+  name: string
+  fullName: string
+  isCurrent: boolean
+  isRemote: boolean
+  remote: string
+  upstream: string
+  ahead: number
+  behind: number
+  hash: string
+}
+
+export interface StashEntry {
+  ref: string
+  hash: string
+  message: string
+  time: string
+  date: string
+}
+
+export interface ChangedFile {
+  path: string
+  oldPath: string
+  status: string
+  staged: boolean
+  unstaged: boolean
+  conflicted: boolean
+}
+
+export interface RefBadge {
+  name: string
+  fullName: string
+  kind: string
+}
+
+export interface CommitNode {
+  hash: string
+  shortHash: string
+  parents: string[]
+  author: string
+  email: string
+  timestamp: number
+  relativeTime: string
+  subject: string
+  body: string
+  refs: RefBadge[]
+}
+
+export interface GraphFilter {
+  refs: string[]
+  authors?: string[]
+  query: string
+  limit: number
+  skip: number
+}
+
+export interface GraphPageResult {
+  commits: CommitNode[]
+  hasMore: boolean
+}
+
+export interface RepoSnapshot {
+  repoPath: string
+  repoName: string
+  currentBranch: string
+  isDetached: boolean
+  isEmpty: boolean
+  upstream: string
+  ahead: number
+  behind: number
+  remotes: string[]
+  state: RepoState
+  localBranches: BranchInfo[]
+  remoteBranches: BranchInfo[]
+  stashes: StashEntry[]
+  tags: string[]
+  authors?: string[]
+  changes: ChangedFile[]
+  graph: GraphPageResult
+}
+
+export interface DiffLine {
+  oldLine: number
+  newLine: number
+  type: string
+  content: string
+}
+
+export interface DiffHunk {
+  header: string
+  lines: DiffLine[]
+}
+
+export interface FileDiffResult {
+  path: string
+  oldPath: string
+  status: string
+  isBinary: boolean
+  tooLarge: boolean
+  hunks: DiffHunk[]
+}
+
+export interface OpResult {
+  success: boolean
+  code: string
+  message: string
+  stdout: string
+  stderr: string
+}
+
+export interface PreviewCommit {
+  hash: string
+  shortHash: string
+  subject: string
+  author: string
+  relativeTime: string
+}
+
+export interface PushProgressEvent {
+  repoPath: string
+  stage: string
+  percent: number
+  detail: string
+  rawLine: string
+}
+
+export interface CloneProgressEvent {
+  repoUrl: string
+  stage: string
+  step: number
+  percent: number
+  overallPercent: number
+  detail: string
+  rawLine: string
+}
+
+export interface CloneResult {
+  success: boolean
+  code: string
+  message: string
+  repoPath: string
+  stdout: string
+  stderr: string
+}
+
+export interface PushPreview {
+  currentBranch: string
+  targetRemote: string
+  targetRef: string
+  command: string
+  isNewUpstream: boolean
+  behindCount: number
+  totalCommits: number
+  commits: PreviewCommit[]
+  files: ChangedFile[]
+  remotes: string[]
+  warning: string
+  blockedReason: string
+}
+
+export interface MergePreview {
+  sourceBranch: string
+  targetBranch: string
+  command: string
+  isFastForward: boolean
+  alreadyMerged: boolean
+  totalCommits: number
+  commits: PreviewCommit[]
+  files: ChangedFile[]
+  warning: string
+  blockedReason: string
+}
+
+export interface ConflictFileDetail {
+  path: string
+  kind: 'content' | 'delete_modify' | 'binary' | string
+  baseContent: string
+  oursContent: string
+  theirsContent: string
+  workContent: string
+  oursExists: boolean
+  theirsExists: boolean
+  oursLabel: string
+  theirsLabel: string
+  isBinary: boolean
+  tooLarge: boolean
+}
+
+export interface FileEntry {
+  name: string
+  relPath: string
+  isDir: boolean
+  size: number
+}
+
+export interface TextFileContent {
+  relPath: string
+  content: string
+  size: number
+  tooLarge: boolean
+  isBinary: boolean
+  isImage?: boolean
+  mimeType?: string
+  dataUrl?: string
+}
+
+export interface SessionInfo {
+  sessionId: string
+  repoPath: string
+  title: string
+  shellName: string
+  running: boolean
+}
+
+export interface TerminalOutputEvent {
+  sessionId: string
+  data: string
+}
+
+export interface TerminalExitEvent {
+  sessionId: string
+  exitCode: number
+}
+
+export const getEnvironmentInfo = (): Promise<EnvInfo> => AppBindings.GetEnvironmentInfo()
+export const loadAppState = (): Promise<AppState> => AppBindings.LoadAppState()
+export const saveAppState = (st: AppState): Promise<void> => AppBindings.SaveAppState(st as any)
+export const pickRepoDirectory = (): Promise<string> => AppBindings.PickRepoDirectory()
+export const pickScanDirectory = (): Promise<string> => AppBindings.PickScanDirectory()
+
+export const pickCloneDirectory = (): Promise<string> => AppBindings.PickCloneDirectory()
+
+export const cloneRepository = (
+  repoUrl: string,
+  parentDir: string,
+  folderName: string,
+  branch: string
+): Promise<CloneResult> => AppBindings.CloneRepository(repoUrl, parentDir, folderName, branch)
+export const validateRepoRoot = (dir: string): Promise<string> => AppBindings.ValidateRepoRoot(dir)
+export const scanWorkspaceRepos = (baseDir: string): Promise<RepoBrief[]> => AppBindings.ScanWorkspaceRepos(baseDir)
+
+export const getRepoSnapshot = (repoPath: string, filter: GraphFilter): Promise<RepoSnapshot> =>
+  AppBindings.GetRepoSnapshot(repoPath, filter as any)
+
+export const getCommitGraphPage = (repoPath: string, filter: GraphFilter): Promise<GraphPageResult> =>
+  AppBindings.GetCommitGraphPage(repoPath, filter as any)
+
+export const getCommitFiles = (repoPath: string, hash: string): Promise<ChangedFile[]> =>
+  AppBindings.GetCommitFiles(repoPath, hash)
+
+export const getDiff = (repoPath: string, filePath: string, mode: string, commitHash: string): Promise<FileDiffResult> =>
+  AppBindings.GetDiff(repoPath, filePath, mode, commitHash)
+
+export const previewPush = (repoPath: string, remote: string): Promise<PushPreview> =>
+  AppBindings.PreviewPush(repoPath, remote)
+
+export const previewMerge = (repoPath: string, sourceBranch: string): Promise<MergePreview> =>
+  AppBindings.PreviewMerge(repoPath, sourceBranch)
+
+export const getConflictDetail = (repoPath: string, filePath: string): Promise<ConflictFileDetail> =>
+  AppBindings.GetConflictDetail(repoPath, filePath)
+
+export const saveResolvedConflict = (repoPath: string, filePath: string, content: string): Promise<OpResult> =>
+  AppBindings.SaveResolvedConflict(repoPath, filePath, content)
+
+export const resolveConflictWithSide = (repoPath: string, filePath: string, side: 'ours' | 'theirs' | 'delete'): Promise<OpResult> =>
+  AppBindings.ResolveConflictWithSide(repoPath, filePath, side)
+
+export const stageFiles = (repoPath: string, paths: string[]): Promise<OpResult> =>
+  AppBindings.StageFiles(repoPath, paths)
+
+export const unstageFiles = (repoPath: string, paths: string[]): Promise<OpResult> =>
+  AppBindings.UnstageFiles(repoPath, paths)
+
+export const discardFiles = (repoPath: string, paths: string[]): Promise<OpResult> =>
+  AppBindings.DiscardFiles(repoPath, paths)
+
+export const commitChanges = (repoPath: string, summary: string, description: string, amend: boolean): Promise<OpResult> =>
+  AppBindings.Commit(repoPath, summary, description, amend)
+
+export const undoLastCommitSoft = (repoPath: string): Promise<OpResult> =>
+  AppBindings.UndoLastCommitSoft(repoPath)
+
+export const checkoutBranch = (repoPath: string, branch: string): Promise<OpResult> =>
+  AppBindings.CheckoutBranch(repoPath, branch)
+
+export const createBranch = (repoPath: string, name: string, startPoint: string): Promise<OpResult> =>
+  AppBindings.CreateBranch(repoPath, name, startPoint)
+
+export const deleteBranch = (repoPath: string, name: string, force: boolean): Promise<OpResult> =>
+  AppBindings.DeleteBranch(repoPath, name, force)
+
+export const renameBranch = (repoPath: string, oldName: string, newName: string): Promise<OpResult> =>
+  AppBindings.RenameBranch(repoPath, oldName, newName)
+
+export const rebaseBranch = (repoPath: string, targetBranch: string): Promise<OpResult> =>
+  AppBindings.RebaseBranch(repoPath, targetBranch)
+
+export const checkoutRemoteBranch = (repoPath: string, remoteRef: string): Promise<OpResult> =>
+  AppBindings.CheckoutRemoteBranch(repoPath, remoteRef)
+
+export const deleteRemoteBranch = (repoPath: string, remoteRef: string): Promise<OpResult> =>
+  AppBindings.DeleteRemoteBranch(repoPath, remoteRef)
+
+export const createTag = (repoPath: string, name: string, target: string, message: string): Promise<OpResult> =>
+  AppBindings.CreateTag(repoPath, name, target, message)
+
+export const pushTag = (repoPath: string, name: string, remote = ''): Promise<OpResult> =>
+  AppBindings.PushTag(repoPath, name, remote)
+
+export const deleteTag = (repoPath: string, name: string, deleteRemote = false, remote = ''): Promise<OpResult> =>
+  AppBindings.DeleteTag(repoPath, name, deleteRemote, remote)
+
+export const mergeBranch = (repoPath: string, sourceBranch: string, noFF = false): Promise<OpResult> =>
+  AppBindings.MergeBranch(repoPath, sourceBranch, noFF)
+
+export const continueOperation = (repoPath: string, message: string): Promise<OpResult> =>
+  AppBindings.ContinueOperation(repoPath, message)
+
+export const abortOperation = (repoPath: string): Promise<OpResult> =>
+  AppBindings.AbortOperation(repoPath)
+
+export const fetchRepo = (repoPath: string): Promise<OpResult> =>
+  AppBindings.Fetch(repoPath)
+
+export const pullRepo = (repoPath: string, strategy: string): Promise<OpResult> =>
+  AppBindings.Pull(repoPath, strategy)
+
+export const pushRepo = (repoPath: string, remote: string, forceWithLease: boolean): Promise<OpResult> =>
+  AppBindings.Push(repoPath, remote, forceWithLease)
+
+export const stashPush = (repoPath: string, message: string): Promise<OpResult> =>
+  AppBindings.StashPush(repoPath, message)
+
+export const stashPop = (repoPath: string, stashRef: string): Promise<OpResult> =>
+  AppBindings.StashPop(repoPath, stashRef)
+
+export const stashApply = (repoPath: string, stashRef: string): Promise<OpResult> =>
+  AppBindings.StashApply(repoPath, stashRef)
+
+export const stashDrop = (repoPath: string, stashRef: string): Promise<OpResult> =>
+  AppBindings.StashDrop(repoPath, stashRef)
+
+export const getStashFiles = (repoPath: string, stashRef: string): Promise<ChangedFile[]> =>
+  AppBindings.GetStashFiles(repoPath, stashRef)
+
+export const cherryPick = (repoPath: string, hash: string): Promise<OpResult> =>
+  AppBindings.CherryPick(repoPath, hash)
+
+export const resetToCommit = (repoPath: string, hash: string, mode: 'soft' | 'mixed' | 'hard'): Promise<OpResult> =>
+  AppBindings.ResetToCommit(repoPath, hash, mode)
+
+export const revertCommit = (repoPath: string, hash: string): Promise<OpResult> =>
+  AppBindings.RevertCommit(repoPath, hash)
+
+export const listDirectory = (repoPath: string, relPath: string, showHidden: boolean): Promise<FileEntry[]> =>
+  AppBindings.ListDirectory(repoPath, relPath, showHidden)
+
+export const readTextFile = (repoPath: string, relPath: string): Promise<TextFileContent> =>
+  AppBindings.ReadTextFile(repoPath, relPath)
+
+export const writeTextFile = (repoPath: string, relPath: string, content: string): Promise<void> =>
+  AppBindings.WriteTextFile(repoPath, relPath, content)
+
+export const createFile = (repoPath: string, parentRelDir: string, name: string): Promise<string> =>
+  AppBindings.CreateFile(repoPath, parentRelDir, name)
+
+export const createDirectory = (repoPath: string, parentRelDir: string, name: string): Promise<string> =>
+  AppBindings.CreateDirectory(repoPath, parentRelDir, name)
+
+export const renameEntry = (repoPath: string, oldRelPath: string, newName: string): Promise<string> =>
+  AppBindings.RenameEntry(repoPath, oldRelPath, newName)
+
+export const deleteEntry = (repoPath: string, relPath: string): Promise<void> =>
+  AppBindings.DeleteEntry(repoPath, relPath)
+
+export const copyEntry = (repoPath: string, srcRelPath: string, destDirRelPath: string): Promise<string> =>
+  AppBindings.CopyEntry(repoPath, srcRelPath, destDirRelPath)
+
+export const moveEntry = (repoPath: string, srcRelPath: string, destDirRelPath: string): Promise<string> =>
+  AppBindings.MoveEntry(repoPath, srcRelPath, destDirRelPath)
+
+export const importExternalPaths = (repoPath: string, destDirRelPath: string, absPaths: string[]): Promise<string[]> =>
+  AppBindings.ImportExternalPaths(repoPath, destDirRelPath, absPaths)
+
+export const pasteSystemFilesToDir = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
+  AppBindings.PasteSystemFilesToDir(repoPath, destDirRelPath)
+
+export const pickFilesToImport = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
+  AppBindings.PickFilesToImport(repoPath, destDirRelPath)
+
+export const revealInFileManager = (repoPath: string, relPath: string): Promise<void> =>
+  AppBindings.RevealInFileManager(repoPath, relPath)
+
+export const readExternalFile = (absPath: string): Promise<TextFileContent> =>
+  AppBindings.ReadExternalFile(absPath)
+
+export function onNativeFileDrop(handler: (x: number, y: number, paths: string[]) => void): () => void {
+  try {
+    OnFileDrop(handler, false)
+    return () => {
+      try {
+        OnFileDropOff()
+      } catch {
+        // Ignore outside Wails runtime
+      }
+    }
+  } catch {
+    return () => {}
+  }
+}
+
+export const createTerminal = (repoPath: string, shellId: string, cols: number, rows: number): Promise<SessionInfo> =>
+  AppBindings.CreateTerminal(repoPath, shellId, cols, rows)
+
+export const writeTerminal = (sessionId: string, data: string): Promise<void> =>
+  AppBindings.WriteTerminal(sessionId, data)
+
+export const resizeTerminal = (sessionId: string, cols: number, rows: number): Promise<void> =>
+  AppBindings.ResizeTerminal(sessionId, cols, rows)
+
+export const closeTerminal = (sessionId: string): Promise<void> =>
+  AppBindings.CloseTerminal(sessionId)
+
+export const closeRepoTerminals = (repoPath: string): Promise<void> =>
+  AppBindings.CloseRepoTerminals(repoPath)
+
+export const listRunningRepos = (): Promise<string[]> =>
+  AppBindings.ListRunningRepos()
+
+export const openExternalTerminal = (repoPath: string): Promise<void> =>
+  AppBindings.OpenExternalTerminal(repoPath)
+
+export function onTerminalOutput(handler: (ev: TerminalOutputEvent) => void): () => void {
+  return EventsOn('terminal:output', handler)
+}
+
+export function onTerminalExit(handler: (ev: TerminalExitEvent) => void): () => void {
+  return EventsOn('terminal:exit', handler)
+}
+
+export function onPushProgress(handler: (ev: PushProgressEvent) => void): () => void {
+  return EventsOn('git:push-progress', handler)
+}
+
+export function onCloneProgress(handler: (ev: CloneProgressEvent) => void): () => void {
+  return EventsOn('git:clone-progress', handler)
+}
+
+export const testAIConnection = (cfg: AIConfig): Promise<AITestResult> =>
+  AppBindings.TestAIConnection(cfg as any)
+
+export const aiGenerateCommitMessage = (
+  cfg: AIConfig,
+  repoPath: string,
+  excludePaths: string[]
+): Promise<AICommitSuggestion> => AppBindings.AIGenerateCommitMessage(cfg as any, repoPath, excludePaths)
+
+export const aiReviewChanges = (
+  cfg: AIConfig,
+  repoPath: string,
+  excludePaths: string[]
+): Promise<AIReviewReport> => AppBindings.AIReviewChanges(cfg as any, repoPath, excludePaths)
+
+export const aiExplainCommit = (cfg: AIConfig, repoPath: string, hash: string): Promise<AICommitExplanation> =>
+  AppBindings.AIExplainCommit(cfg as any, repoPath, hash)
+
+export const aiSuggestConflictResolution = (
+  cfg: AIConfig,
+  req: AIConflictResolveRequest
+): Promise<AIConflictSuggestion> => AppBindings.AISuggestConflictResolution(cfg as any, req as any)
+
+export const aiPlanGitAction = (cfg: AIConfig, repoPath: string, userPrompt: string): Promise<AIActionPlan> =>
+  AppBindings.AIPlanGitAction(cfg as any, repoPath, userPrompt)
+
+export const aiExecutePlannedCommand = (repoPath: string, args: string[]): Promise<OpResult> =>
+  AppBindings.AIExecutePlannedCommand(repoPath, args)

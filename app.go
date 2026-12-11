@@ -1,0 +1,460 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	goruntime "runtime"
+
+	"gitdock/internal/ai"
+	"gitdock/internal/fs"
+	"gitdock/internal/git"
+	"gitdock/internal/state"
+	"gitdock/internal/terminal"
+
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+// EnvInfo describes host OS, git availability, detected shells, and suggested workspace directory.
+type EnvInfo struct {
+	OS             string                 `json:"os"`
+	GitVersion     string                 `json:"gitVersion"`
+	GitError       string                 `json:"gitError"`
+	DefaultScanDir string                 `json:"defaultScanDir"`
+	Shells         []terminal.ShellOption `json:"shells"`
+}
+
+// App exposes Go backend operations to the Wails frontend.
+type App struct {
+	ctx     context.Context
+	store   *state.Store
+	termMgr *terminal.Manager
+}
+
+// NewApp constructs the root Wails application controller.
+func NewApp() *App {
+	cfgPath, err := state.DefaultConfigPath()
+	if err != nil {
+		cfgPath = "gitdock-state.json"
+	}
+	a := &App{
+		store: state.NewStore(cfgPath),
+	}
+	a.termMgr = terminal.NewManager(
+		func(ev terminal.OutputEvent) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "terminal:output", ev)
+			}
+		},
+		func(ev terminal.ExitEvent) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "terminal:exit", ev)
+			}
+		},
+	)
+	return a
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.termMgr != nil {
+		a.termMgr.CloseAll()
+	}
+}
+
+// =========================================================================
+// Environment & Persisted State
+// =========================================================================
+
+// GetEnvironmentInfo returns host OS, git CLI status, available shells, and default workspace root.
+func (a *App) GetEnvironmentInfo() EnvInfo {
+	ver, err := git.DetectGitVersion(a.ctx)
+	gitErr := ""
+	if err != nil {
+		gitErr = "未检测到可用的 git 命令行工具，请先安装 Git (>= 2.25) 并重启应用"
+	}
+
+	scanDir := ""
+	if home, hErr := os.UserHomeDir(); hErr == nil {
+		ws := filepath.Join(home, "WebstormProjects")
+		if info, sErr := os.Stat(ws); sErr == nil && info.IsDir() {
+			scanDir = ws
+		} else {
+			scanDir = home
+		}
+	}
+
+	return EnvInfo{
+		OS:             goruntime.GOOS,
+		GitVersion:     ver,
+		GitError:       gitErr,
+		DefaultScanDir: scanDir,
+		Shells:         a.termMgr.AvailableShells(),
+	}
+}
+
+// LoadAppState loads persisted workspace state from disk.
+func (a *App) LoadAppState() (state.AppState, error) {
+	return a.store.Load()
+}
+
+// SaveAppState persists workspace state to disk.
+func (a *App) SaveAppState(st state.AppState) error {
+	return a.store.Save(st)
+}
+
+// PickRepoDirectory opens a native directory chooser and validates the Git repository root.
+func (a *App) PickRepoDirectory() (string, error) {
+	dir, err := wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择本地 Git 仓库目录",
+	})
+	if err != nil {
+		return "", err
+	}
+	if dir == "" {
+		return "", nil
+	}
+	return git.ValidateRepoRoot(dir)
+}
+
+// PickScanDirectory opens a native directory chooser for scanning multiple repositories.
+func (a *App) PickScanDirectory() (string, error) {
+	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择要扫描的工作区根目录",
+	})
+}
+
+// PickCloneDirectory opens a native directory chooser for picking where to clone a remote Git repository.
+func (a *App) PickCloneDirectory() (string, error) {
+	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择克隆仓库的存放目录",
+	})
+}
+
+// CloneRepository clones a Git URL into parentDir/folderName and streams real-time progress events.
+func (a *App) CloneRepository(repoURL, parentDir, folderName, branch string) git.CloneResult {
+	return git.CloneRepositoryWithProgress(a.ctx, repoURL, parentDir, folderName, branch, func(ev git.CloneProgressEvent) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "git:clone-progress", ev)
+		}
+	})
+}
+
+// ValidateRepoRoot verifies dir belongs to a Git repository and returns its top-level root.
+func (a *App) ValidateRepoRoot(dir string) (string, error) {
+	return git.ValidateRepoRoot(dir)
+}
+
+// ScanWorkspaceRepos lists immediate subdirectories under baseDir containing a Git repository.
+func (a *App) ScanWorkspaceRepos(baseDir string) ([]git.RepoBrief, error) {
+	return git.ScanWorkspaceRepos(baseDir)
+}
+
+// =========================================================================
+// Git Read & Graph Queries
+// =========================================================================
+
+// GetRepoSnapshot loads full repository status, refs, stashes, and initial commit graph page.
+func (a *App) GetRepoSnapshot(repoPath string, filter git.GraphFilter) (git.RepoSnapshot, error) {
+	return git.GetRepoSnapshot(a.ctx, repoPath, filter)
+}
+
+// GetCommitGraphPage fetches paginated, optionally branch-filtered or keyword-searched commit nodes.
+func (a *App) GetCommitGraphPage(repoPath string, filter git.GraphFilter) (git.GraphPageResult, error) {
+	return git.GetCommitGraphPage(a.ctx, repoPath, filter)
+}
+
+// GetCommitFiles returns all modified file entries for a commit hash.
+func (a *App) GetCommitFiles(repoPath, hash string) ([]git.ChangedFile, error) {
+	return git.GetCommitFiles(a.ctx, repoPath, hash)
+}
+
+// GetDiff parses unified diff data for unstaged, staged, or historical commit files.
+func (a *App) GetDiff(repoPath, filePath, mode, commitHash string) (git.FileDiffResult, error) {
+	return git.GetDiff(a.ctx, repoPath, filePath, mode, commitHash)
+}
+
+// PreviewPush inspects local commits, remote target, and push command before running Push.
+func (a *App) PreviewPush(repoPath, remote string) (git.PushPreview, error) {
+	return git.PreviewPush(a.ctx, repoPath, remote)
+}
+
+// PreviewMerge inspects incoming commits, merge mode, and affected files before running MergeBranch.
+func (a *App) PreviewMerge(repoPath, sourceBranch string) (git.MergePreview, error) {
+	return git.PreviewMerge(a.ctx, repoPath, sourceBranch)
+}
+
+// GetConflictDetail inspects a conflicted file's base/ours/theirs index stages and working tree text.
+func (a *App) GetConflictDetail(repoPath, filePath string) (git.ConflictFileDetail, error) {
+	return git.GetConflictDetail(a.ctx, repoPath, filePath)
+}
+
+// SaveResolvedConflict writes resolved content to disk and stages the file to mark the conflict resolved.
+func (a *App) SaveResolvedConflict(repoPath, filePath, content string) git.OpResult {
+	return git.SaveResolvedConflict(a.ctx, repoPath, filePath, content)
+}
+
+// ResolveConflictWithSide resolves a conflicted file by adopting ours, theirs, or deleting the file.
+func (a *App) ResolveConflictWithSide(repoPath, filePath, side string) git.OpResult {
+	return git.ResolveConflictWithSide(a.ctx, repoPath, filePath, side)
+}
+
+// =========================================================================
+// Git Write & Sync Operations
+// =========================================================================
+
+func (a *App) StageFiles(repoPath string, paths []string) git.OpResult {
+	return git.StageFiles(a.ctx, repoPath, paths)
+}
+
+func (a *App) UnstageFiles(repoPath string, paths []string) git.OpResult {
+	return git.UnstageFiles(a.ctx, repoPath, paths)
+}
+
+func (a *App) DiscardFiles(repoPath string, paths []string) git.OpResult {
+	return git.DiscardFiles(a.ctx, repoPath, paths)
+}
+
+func (a *App) Commit(repoPath, summary, description string, amend bool) git.OpResult {
+	return git.Commit(a.ctx, repoPath, summary, description, amend)
+}
+
+func (a *App) UndoLastCommitSoft(repoPath string) git.OpResult {
+	return git.UndoLastCommitSoft(a.ctx, repoPath)
+}
+
+func (a *App) CheckoutBranch(repoPath, branch string) git.OpResult {
+	return git.CheckoutBranch(a.ctx, repoPath, branch)
+}
+
+func (a *App) CreateBranch(repoPath, name, startPoint string) git.OpResult {
+	return git.CreateBranch(a.ctx, repoPath, name, startPoint)
+}
+
+func (a *App) DeleteBranch(repoPath, name string, force bool) git.OpResult {
+	return git.DeleteBranch(a.ctx, repoPath, name, force)
+}
+
+func (a *App) RenameBranch(repoPath, oldName, newName string) git.OpResult {
+	return git.RenameBranch(a.ctx, repoPath, oldName, newName)
+}
+
+func (a *App) RebaseBranch(repoPath, targetBranch string) git.OpResult {
+	return git.RebaseBranch(a.ctx, repoPath, targetBranch)
+}
+
+func (a *App) CheckoutRemoteBranch(repoPath, remoteRef string) git.OpResult {
+	return git.CheckoutRemoteBranch(a.ctx, repoPath, remoteRef)
+}
+
+func (a *App) DeleteRemoteBranch(repoPath, remoteRef string) git.OpResult {
+	return git.DeleteRemoteBranch(a.ctx, repoPath, remoteRef)
+}
+
+func (a *App) CreateTag(repoPath, name, target, message string) git.OpResult {
+	return git.CreateTag(a.ctx, repoPath, name, target, message)
+}
+
+func (a *App) PushTag(repoPath, name, remote string) git.OpResult {
+	return git.PushTag(a.ctx, repoPath, name, remote)
+}
+
+func (a *App) DeleteTag(repoPath, name string, deleteRemote bool, remote string) git.OpResult {
+	return git.DeleteTag(a.ctx, repoPath, name, deleteRemote, remote)
+}
+
+func (a *App) MergeBranch(repoPath, sourceBranch string, noFF bool) git.OpResult {
+	return git.MergeBranchWithMode(a.ctx, repoPath, sourceBranch, noFF)
+}
+
+func (a *App) ContinueOperation(repoPath, message string) git.OpResult {
+	return git.ContinueOperation(a.ctx, repoPath, message)
+}
+
+func (a *App) AbortOperation(repoPath string) git.OpResult {
+	return git.AbortOperation(a.ctx, repoPath)
+}
+
+func (a *App) Fetch(repoPath string) git.OpResult {
+	return git.Fetch(a.ctx, repoPath)
+}
+
+func (a *App) Pull(repoPath, strategy string) git.OpResult {
+	return git.Pull(a.ctx, repoPath, strategy)
+}
+
+func (a *App) Push(repoPath, remote string, forceWithLease bool) git.OpResult {
+	return git.PushWithProgress(a.ctx, repoPath, remote, forceWithLease, func(ev git.PushProgressEvent) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "git:push-progress", ev)
+		}
+	})
+}
+
+func (a *App) StashPush(repoPath, message string) git.OpResult {
+	return git.StashPush(a.ctx, repoPath, message)
+}
+
+func (a *App) StashPop(repoPath, stashRef string) git.OpResult {
+	return git.StashPop(a.ctx, repoPath, stashRef)
+}
+
+func (a *App) StashApply(repoPath, stashRef string) git.OpResult {
+	return git.StashApply(a.ctx, repoPath, stashRef)
+}
+
+func (a *App) StashDrop(repoPath, stashRef string) git.OpResult {
+	return git.StashDrop(a.ctx, repoPath, stashRef)
+}
+
+func (a *App) GetStashFiles(repoPath, stashRef string) ([]git.ChangedFile, error) {
+	return git.GetStashFiles(a.ctx, repoPath, stashRef)
+}
+
+func (a *App) CherryPick(repoPath, hash string) git.OpResult {
+	return git.CherryPick(a.ctx, repoPath, hash)
+}
+
+func (a *App) ResetToCommit(repoPath, hash, mode string) git.OpResult {
+	return git.ResetToCommit(a.ctx, repoPath, hash, mode)
+}
+
+func (a *App) RevertCommit(repoPath, hash string) git.OpResult {
+	return git.RevertCommit(a.ctx, repoPath, hash)
+}
+
+// =========================================================================
+// Lightweight Safe Filesystem
+// =========================================================================
+
+func (a *App) ListDirectory(repoPath, relPath string, showHidden bool) ([]fs.FileEntry, error) {
+	return fs.ListDirectory(repoPath, relPath, showHidden)
+}
+
+func (a *App) ReadTextFile(repoPath, relPath string) (fs.TextFileContent, error) {
+	return fs.ReadTextFile(repoPath, relPath)
+}
+
+func (a *App) WriteTextFile(repoPath, relPath, content string) error {
+	return fs.WriteTextFile(repoPath, relPath, content)
+}
+
+func (a *App) CreateFile(repoPath, parentRelDir, name string) (string, error) {
+	return fs.CreateFile(repoPath, parentRelDir, name)
+}
+
+func (a *App) CreateDirectory(repoPath, parentRelDir, name string) (string, error) {
+	return fs.CreateDirectory(repoPath, parentRelDir, name)
+}
+
+func (a *App) RenameEntry(repoPath, oldRelPath, newName string) (string, error) {
+	return fs.RenameEntry(repoPath, oldRelPath, newName)
+}
+
+func (a *App) DeleteEntry(repoPath, relPath string) error {
+	return fs.DeleteEntry(repoPath, relPath)
+}
+
+func (a *App) CopyEntry(repoPath, srcRelPath, destDirRelPath string) (string, error) {
+	return fs.CopyEntry(repoPath, srcRelPath, destDirRelPath)
+}
+
+func (a *App) MoveEntry(repoPath, srcRelPath, destDirRelPath string) (string, error) {
+	return fs.MoveEntry(repoPath, srcRelPath, destDirRelPath)
+}
+
+func (a *App) ImportExternalPaths(repoPath, destDirRelPath string, absPaths []string) ([]string, error) {
+	return fs.ImportExternalPaths(repoPath, destDirRelPath, absPaths)
+}
+
+func (a *App) PasteSystemFilesToDir(repoPath, destDirRelPath string) ([]string, error) {
+	return fs.PasteSystemFilesToDir(repoPath, destDirRelPath)
+}
+
+func (a *App) PickFilesToImport(repoPath, destDirRelPath string) ([]string, error) {
+	paths, err := wailsruntime.OpenMultipleFilesDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择要复制到当前目录的文件",
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return []string{}, nil
+	}
+	return fs.ImportExternalPaths(repoPath, destDirRelPath, paths)
+}
+
+func (a *App) RevealInFileManager(repoPath, relPath string) error {
+	return fs.RevealInFileManager(repoPath, relPath)
+}
+
+func (a *App) ReadExternalFile(absPath string) (fs.TextFileContent, error) {
+	return fs.ReadExternalFile(absPath)
+}
+
+// =========================================================================
+// Project-Scoped Real PTY Terminal
+// =========================================================================
+
+func (a *App) CreateTerminal(repoPath, shellID string, cols, rows int) (terminal.SessionInfo, error) {
+	return a.termMgr.Create(repoPath, shellID, cols, rows)
+}
+
+func (a *App) WriteTerminal(sessionID, data string) error {
+	return a.termMgr.Write(sessionID, data)
+}
+
+func (a *App) ResizeTerminal(sessionID string, cols, rows int) error {
+	return a.termMgr.Resize(sessionID, cols, rows)
+}
+
+func (a *App) CloseTerminal(sessionID string) error {
+	return a.termMgr.Close(sessionID)
+}
+
+func (a *App) CloseRepoTerminals(repoPath string) error {
+	return a.termMgr.CloseRepo(repoPath)
+}
+
+func (a *App) ListRunningRepos() []string {
+	return a.termMgr.RunningRepos()
+}
+
+func (a *App) OpenExternalTerminal(repoPath string) error {
+	return terminal.OpenExternal(repoPath)
+}
+
+// =========================================================================
+// AI Assistant & Multi-Protocol LLM Operations
+// =========================================================================
+
+func (a *App) TestAIConnection(cfg state.AIConfig) (ai.TestResult, error) {
+	return ai.TestConnection(a.ctx, cfg)
+}
+
+func (a *App) AIGenerateCommitMessage(cfg state.AIConfig, repoPath string, excludePaths []string) (ai.CommitSuggestion, error) {
+	return ai.GenerateCommitMessage(a.ctx, cfg, repoPath, excludePaths)
+}
+
+func (a *App) AIReviewChanges(cfg state.AIConfig, repoPath string, excludePaths []string) (ai.ReviewReport, error) {
+	return ai.ReviewChanges(a.ctx, cfg, repoPath, excludePaths)
+}
+
+func (a *App) AIExplainCommit(cfg state.AIConfig, repoPath, hash string) (ai.CommitExplanation, error) {
+	return ai.ExplainCommit(a.ctx, cfg, repoPath, hash)
+}
+
+func (a *App) AISuggestConflictResolution(cfg state.AIConfig, req ai.ConflictResolveRequest) (ai.ConflictSuggestion, error) {
+	return ai.SuggestConflictResolution(a.ctx, cfg, req)
+}
+
+func (a *App) AIPlanGitAction(cfg state.AIConfig, repoPath, userPrompt string) (ai.ActionPlan, error) {
+	return ai.PlanGitAction(a.ctx, cfg, repoPath, userPrompt)
+}
+
+func (a *App) AIExecutePlannedCommand(repoPath string, args []string) git.OpResult {
+	return ai.ExecutePlannedGitCommand(a.ctx, repoPath, args)
+}

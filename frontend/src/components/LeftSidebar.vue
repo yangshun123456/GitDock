@@ -1,0 +1,1457 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import * as api from '../api/wails'
+import type { BranchInfo, FileEntry, StashEntry } from '../api/wails'
+import { useWorkspaceStore } from '../stores/workspace'
+import { getFileIconSpec } from '../utils/fileIcons'
+import ChevronIcon from './ChevronIcon.vue'
+import CloudIcon from './CloudIcon.vue'
+
+const emit = defineEmits<{
+  (e: 'requestDeleteBranch', branchName: string): void
+  (e: 'requestDeleteRemoteBranch', remoteRef: string): void
+  (e: 'requestMergeBranch', branchName: string): void
+  (e: 'requestRebaseBranch', targetBranch: string): void
+  (e: 'requestCreateBranch', startPoint: string): void
+  (e: 'requestRenameBranch', branchName: string): void
+  (e: 'requestPush'): void
+  (e: 'openCreateStash'): void
+  (e: 'requestDropStash', stashRef: string, message: string): void
+  (e: 'openCreateTag', target: string): void
+  (e: 'requestCheckoutTag', tagName: string): void
+  (e: 'requestDeleteTag', tagName: string, deleteRemote: boolean): void
+  (e: 'requestCreateFile', parentDir: string): void
+  (e: 'requestCreateFolder', parentDir: string): void
+  (e: 'requestRenameEntry', relPath: string, currentName: string): void
+  (e: 'requestDeleteEntry', relPath: string, isDir: boolean): void
+}>()
+
+const ws = useWorkspaceStore()
+const snap = computed(() => ws.activeSnapshot)
+const tab = computed(() => ws.activeTab)
+
+const filterText = ref('')
+const rootExpanded = ref(true)
+const openSections = reactive({
+  local: true,
+  remote: true,
+  stashes: true,
+  tags: false
+})
+
+// Lazy file tree cache keyed by `${repoPath}::${showHidden}::${relDir}`
+const dirCache = reactive<Record<string, FileEntry[]>>({})
+const expandedDirs = reactive<Record<string, boolean>>({})
+
+async function loadDir(relDir: string) {
+  const t = tab.value
+  if (!t) return
+  const key = `${t.repoPath}::${t.showHiddenFiles ? '1' : '0'}::${relDir}`
+  try {
+    dirCache[key] = await api.listDirectory(t.repoPath, relDir, t.showHiddenFiles)
+  } catch {
+    dirCache[key] = []
+  }
+}
+
+async function refreshFileTree() {
+  const t = tab.value
+  if (!t) return
+  await loadDir('')
+  for (const key of Object.keys(expandedDirs)) {
+    if (key.startsWith(`${t.repoPath}::`) && expandedDirs[key]) {
+      const rel = key.slice(`${t.repoPath}::`.length)
+      await loadDir(rel)
+    }
+  }
+}
+
+function collapseAllDirs() {
+  const t = tab.value
+  if (!t) return
+  for (const key of Object.keys(expandedDirs)) {
+    if (key.startsWith(`${t.repoPath}::`)) {
+      expandedDirs[key] = false
+    }
+  }
+}
+
+watch(
+  () => [ws.activeRepoPath, ws.leftTab, tab.value?.showHiddenFiles, ws.fileTreeRevision],
+  () => {
+    if (ws.leftTab === 'files' && tab.value) {
+      void refreshFileTree()
+    }
+  },
+  { immediate: true }
+)
+
+function getDirEntries(relDir: string): FileEntry[] {
+  const t = tab.value
+  if (!t) return []
+  const key = `${t.repoPath}::${t.showHiddenFiles ? '1' : '0'}::${relDir}`
+  const list = dirCache[key] || []
+  const q = filterText.value.trim().toLowerCase()
+  if (!q || relDir !== '') return list
+  return list.filter((item) => item.name.toLowerCase().includes(q))
+}
+
+async function toggleDir(relDir: string) {
+  const t = tab.value
+  if (!t) return
+  const expandKey = `${t.repoPath}::${relDir}`
+  expandedDirs[expandKey] = !expandedDirs[expandKey]
+  if (expandedDirs[expandKey]) {
+    await loadDir(relDir)
+  }
+}
+
+function isDirExpanded(relDir: string): boolean {
+  const t = tab.value
+  if (!t) return false
+  return Boolean(expandedDirs[`${t.repoPath}::${relDir}`])
+}
+
+interface FlatTreeItem {
+  entry: FileEntry
+  depth: number
+}
+
+const flattenedTree = computed<FlatTreeItem[]>(() => {
+  if (!rootExpanded.value) return []
+  const out: FlatTreeItem[] = []
+  const walk = (relDir: string, depth: number) => {
+    const list = getDirEntries(relDir)
+    for (const entry of list) {
+      out.push({ entry, depth })
+      if (entry.isDir && isDirExpanded(entry.relPath)) {
+        walk(entry.relPath, depth + 1)
+      }
+    }
+  }
+  walk('', 0)
+  return out
+})
+
+const filteredLocal = computed(() => {
+  const q = filterText.value.trim().toLowerCase()
+  return (snap.value?.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q))
+})
+
+const filteredRemote = computed(() => {
+  const q = filterText.value.trim().toLowerCase()
+  return (snap.value?.remoteBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q))
+})
+
+const filteredStashes = computed(() => {
+  const q = filterText.value.trim().toLowerCase()
+  return (snap.value?.stashes || []).filter((s) => !q || s.message.toLowerCase().includes(q))
+})
+
+const filteredTags = computed(() => {
+  const q = filterText.value.trim().toLowerCase()
+  return (snap.value?.tags || []).filter((t) => !q || t.toLowerCase().includes(q))
+})
+
+function isRefFiltered(fullName: string): boolean {
+  return Boolean(tab.value?.filteredRefs.includes(fullName))
+}
+
+function fileChangeStatus(relPath: string): string {
+  return snap.value?.changes.find((c) => c.path === relPath)?.status || ''
+}
+
+function switchLeftMode(mode: 'git' | 'files') {
+  if (mode === 'git') {
+    ws.setActiveView('git')
+  } else {
+    ws.setActiveView('code')
+  }
+}
+
+type SidebarMenuTarget =
+  | { kind: 'local-branch'; branch: BranchInfo }
+  | { kind: 'remote-branch'; branch: BranchInfo }
+  | { kind: 'stash'; stash: StashEntry }
+  | { kind: 'tag'; tag: string }
+  | { kind: 'section'; section: 'local' | 'remote' | 'stashes' | 'tags' }
+  | { kind: 'file-entry'; entry: FileEntry | null; targetDir: string }
+
+const contextMenu = ref<{ x: number; y: number; target: SidebarMenuTarget } | null>(null)
+const dragOverDir = ref<string | null>(null)
+
+function closeContextMenu() {
+  contextMenu.value = null
+}
+
+function parentDirOf(relPath: string): string {
+  const norm = relPath.replace(/\\/g, '/')
+  const idx = norm.lastIndexOf('/')
+  return idx > 0 ? norm.slice(0, idx) : ''
+}
+
+function fileBaseName(relPath: string): string {
+  const parts = relPath.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts[parts.length - 1] || relPath
+}
+
+function openContextMenu(e: MouseEvent, target: SidebarMenuTarget) {
+  e.preventDefault()
+  e.stopPropagation()
+  const menuW = 256
+  const estH =
+    target.kind === 'section'
+      ? 90
+      : target.kind === 'file-entry'
+        ? target.entry
+          ? 390
+          : 250
+        : target.kind === 'stash'
+          ? 260
+          : target.kind === 'tag'
+            ? 300
+            : 340
+  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
+  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
+  contextMenu.value = { x, y, target }
+}
+
+function isMenuTarget(kind: SidebarMenuTarget['kind'], key: string): boolean {
+  const t = contextMenu.value?.target
+  if (!t || t.kind !== kind) return false
+  if (t.kind === 'local-branch' || t.kind === 'remote-branch') return t.branch.fullName === key
+  if (t.kind === 'stash') return t.stash.ref === key
+  if (t.kind === 'tag') return t.tag === key
+  if (t.kind === 'section') return t.section === key
+  if (t.kind === 'file-entry') return (t.entry?.relPath ?? '__root__') === key
+  return false
+}
+
+const activeRepoClipboard = computed(() => {
+  const cb = ws.fileClipboard
+  const repo = tab.value?.repoPath
+  if (!cb || !repo || cb.repoPath !== repo) return null
+  return cb
+})
+
+function ensureDirExpanded(relDir: string) {
+  const t = tab.value
+  if (!t || !relDir) return
+  expandedDirs[`${t.repoPath}::${relDir}`] = true
+}
+
+function copyEntryToAppClipboard(entry: FileEntry, mode: 'copy' | 'cut') {
+  const repo = tab.value?.repoPath
+  closeContextMenu()
+  if (!repo) return
+  ws.setFileClipboard({ repoPath: repo, relPath: entry.relPath, isDir: entry.isDir, mode })
+  ws.showNotice({
+    type: 'info',
+    message: `已${mode === 'cut' ? '剪切' : '复制'}「${entry.name}」，在目标文件夹右键即可粘贴`
+  })
+}
+
+async function pasteAppClipboardToDir(targetDir: string) {
+  const repo = tab.value?.repoPath
+  const cb = activeRepoClipboard.value
+  closeContextMenu()
+  if (!repo || !cb) return
+  try {
+    if (cb.mode === 'cut') {
+      const nextRel = await api.moveEntry(repo, cb.relPath, targetDir)
+      ws.handleRenamedTreePath(cb.relPath, nextRel)
+      ws.setFileClipboard(null)
+      ensureDirExpanded(targetDir)
+      ws.bumpFileTree()
+      await ws.refreshRepo(repo, true)
+      ws.showNotice({ type: 'success', message: `已移动到 ${nextRel}` })
+    } else {
+      const nextRel = await api.copyEntry(repo, cb.relPath, targetDir)
+      ensureDirExpanded(targetDir)
+      ws.bumpFileTree()
+      await ws.refreshRepo(repo, true)
+      ws.showNotice({ type: 'success', message: `已粘贴副本 ${nextRel}` })
+    }
+  } catch (err) {
+    ws.showNotice({ type: 'error', message: `粘贴失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+async function pasteSystemClipboardToDir(targetDir: string) {
+  const repo = tab.value?.repoPath
+  closeContextMenu()
+  if (!repo) return
+  try {
+    const imported = await api.pasteSystemFilesToDir(repo, targetDir)
+    ensureDirExpanded(targetDir)
+    ws.bumpFileTree()
+    await ws.refreshRepo(repo, true)
+    ws.showNotice({
+      type: 'success',
+      message: `已从系统剪贴板粘贴 ${imported.length} 项到 ${targetDir || '项目根目录'}`
+    })
+  } catch (err) {
+    ws.showNotice({ type: 'warning', message: err instanceof Error ? err.message : String(err) })
+  }
+}
+
+async function pickSystemFilesToDir(targetDir: string) {
+  const repo = tab.value?.repoPath
+  closeContextMenu()
+  if (!repo) return
+  try {
+    const imported = await api.pickFilesToImport(repo, targetDir)
+    if (imported.length === 0) return
+    ensureDirExpanded(targetDir)
+    ws.bumpFileTree()
+    await ws.refreshRepo(repo, true)
+    ws.showNotice({
+      type: 'success',
+      message: `已复制 ${imported.length} 个文件到 ${targetDir || '项目根目录'}`
+    })
+  } catch (err) {
+    ws.showNotice({ type: 'error', message: `导入文件失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+async function revealEntryInOS(relPath: string) {
+  const repo = tab.value?.repoPath
+  closeContextMenu()
+  if (!repo) return
+  try {
+    await api.revealInFileManager(repo, relPath)
+  } catch (err) {
+    ws.showNotice({ type: 'error', message: `打开系统目录失败：${err instanceof Error ? err.message : String(err)}` })
+  }
+}
+
+function buildAbsPath(relPath: string): string {
+  const repo = tab.value?.repoPath || ''
+  if (!relPath) return repo
+  const sep = repo.includes('\\') && !repo.includes('/') ? '\\' : '/'
+  return `${repo.replace(/[/\\]+$/, '')}${sep}${relPath.replace(/\//g, sep)}`
+}
+
+function remoteLocalShortName(remoteRef: string): string {
+  const idx = remoteRef.indexOf('/')
+  return idx > 0 && idx < remoteRef.length - 1 ? remoteRef.slice(idx + 1) : remoteRef
+}
+
+function runCheckoutLocal(branchName: string) {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.checkoutBranch(r, branchName))
+}
+
+function runPullCurrent() {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.pullRepo(r, ws.defaultPullStrategy))
+}
+
+function runCheckoutRemote(remoteRef: string) {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.checkoutRemoteBranch(r, remoteRef))
+}
+
+function runFetchAll() {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.fetchRepo(r))
+}
+
+function runStashApply(stashRef: string) {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.stashApply(r, stashRef))
+}
+
+function runStashPop(stashRef: string) {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.stashPop(r, stashRef))
+}
+
+function runPushTag(tagName: string) {
+  closeContextMenu()
+  void ws.runGitOp((r) => api.pushTag(r, tagName))
+}
+
+async function copyText(text: string, label: string) {
+  closeContextMenu()
+  try {
+    await navigator.clipboard.writeText(text)
+    ws.showNotice({ type: 'info', message: `已复制${label}：${text}` })
+  } catch {
+    ws.showNotice({ type: 'warning', message: `复制失败，请手动复制：${text}` })
+  }
+}
+
+function onMenuKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && contextMenu.value) {
+    closeContextMenu()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('click', closeContextMenu)
+  window.addEventListener('keydown', onMenuKeydown)
+  window.addEventListener('resize', closeContextMenu)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('click', closeContextMenu)
+  window.removeEventListener('keydown', onMenuKeydown)
+  window.removeEventListener('resize', closeContextMenu)
+})
+</script>
+
+<template>
+  <aside
+    class="shrink-0 flex flex-col border-r select-none overflow-hidden"
+    :style="{ width: `${ws.leftSidebarWidth}px`, background: 'var(--gk-left)', borderColor: 'var(--gk-border)' }"
+  >
+    <!-- Top Collapse + Mode Switcher -->
+    <div class="p-2.5 flex items-center gap-2 border-b" style="border-color: var(--gk-divider);">
+      <button
+        type="button"
+        class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 hover:bg-[var(--gk-hover)] cursor-pointer text-sm"
+        style="border: 1px solid var(--gk-border); color: var(--gk-text);"
+        title="折叠为图标轨"
+        @click="ws.leftCollapsed = true"
+      >
+        ‹
+      </button>
+      <div
+        class="flex-1 grid grid-cols-2 p-0.5 rounded-md border"
+        style="background: var(--gk-inset); border-color: var(--gk-border);"
+      >
+        <button
+          type="button"
+          class="py-1 rounded text-[13px] font-medium cursor-pointer transition-colors"
+          :style="
+            ws.leftTab === 'git'
+              ? 'background: var(--gk-toolbar); color: var(--gk-text);'
+              : 'color: var(--gk-muted);'
+          "
+          @click="switchLeftMode('git')"
+        >
+          Git 分支
+        </button>
+        <button
+          type="button"
+          class="py-1 rounded text-[13px] font-medium cursor-pointer transition-colors"
+          :style="
+            ws.leftTab === 'files'
+              ? 'background: var(--gk-toolbar); color: var(--gk-text);'
+              : 'color: var(--gk-muted);'
+          "
+          @click="switchLeftMode('files')"
+        >
+          工程文件
+        </button>
+      </div>
+    </div>
+
+    <!-- GIT REFERENCES TREE -->
+    <template v-if="ws.leftTab === 'git'">
+      <div class="px-2.5 py-2 space-y-1.5 border-b" style="border-color: var(--gk-divider);">
+        <div class="flex items-center justify-between text-xs px-0.5" style="color: var(--gk-muted);">
+          <span>共 {{ (snap?.localBranches.length || 0) + (snap?.remoteBranches.length || 0) }} 个分支</span>
+          <button
+            v-if="tab && tab.filteredRefs.length > 0"
+            type="button"
+            class="hover:underline cursor-pointer"
+            style="color: var(--gk-teal);"
+            @click="ws.clearBranchFilter()"
+          >
+            清除图谱过滤
+          </button>
+        </div>
+
+        <input
+          v-model="filterText"
+          type="text"
+          placeholder="筛选分支 / 储藏 / 标签..."
+          class="w-full px-2.5 py-1.5 rounded text-[13px] focus:outline-none"
+          style="background: var(--gk-inset); border: 1px solid var(--gk-border); color: var(--gk-text);"
+        />
+      </div>
+
+      <div class="flex-1 overflow-y-auto py-1" @scroll="closeContextMenu">
+        <!-- Local Branches -->
+        <div class="border-b py-1" style="border-color: var(--gk-divider);">
+          <button
+            type="button"
+            class="w-full px-3 py-1.5 flex items-center justify-between text-xs font-semibold hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-muted);"
+            @click="openSections.local = !openSections.local"
+            @contextmenu="openContextMenu($event, { kind: 'section', section: 'local' })"
+          >
+            <span class="flex items-center gap-1.5">
+              <ChevronIcon :expanded="openSections.local" />
+              <span>本地分支 LOCAL</span>
+            </span>
+            <span class="font-mono-code" style="color: var(--gk-blue);">{{ filteredLocal.length }}</span>
+          </button>
+          <div v-if="openSections.local">
+            <div
+              v-for="b in filteredLocal"
+              :key="b.fullName"
+              class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1 hover:bg-[var(--gk-hover)] cursor-pointer"
+              :style="
+                b.isCurrent
+                  ? 'background: var(--gk-select);'
+                  : isMenuTarget('local-branch', b.fullName)
+                    ? 'background: var(--gk-hover);'
+                    : ''
+              "
+              @dblclick="!b.isCurrent && ws.runGitOp((r) => api.checkoutBranch(r, b.name))"
+              @contextmenu="openContextMenu($event, { kind: 'local-branch', branch: b })"
+            >
+              <div
+                class="flex items-center gap-1.5 min-w-0 font-mono-code text-[13px]"
+                :style="{ color: b.isCurrent ? 'var(--gk-teal)' : 'var(--gk-text)' }"
+                :title="b.isCurrent ? '当前分支' : `双击检出 ${b.name}`"
+              >
+                <span class="shrink-0">{{ b.isCurrent ? '✓' : '◦' }}</span>
+                <span class="truncate">{{ b.name }}</span>
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  class="px-1 rounded text-xs cursor-pointer"
+                  :class="isRefFiltered(b.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
+                  :style="{ color: isRefFiltered(b.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+                  title="在图谱中过滤/只看该分支"
+                  @click.stop="ws.toggleBranchFilter(b.fullName)"
+                >
+                  👁
+                </button>
+                <button
+                  v-if="!b.isCurrent"
+                  type="button"
+                  class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 hover:underline cursor-pointer"
+                  style="color: var(--gk-blue);"
+                  title="预览差异并合并到当前分支"
+                  @click.stop="emit('requestMergeBranch', b.name)"
+                >
+                  合并
+                </button>
+                <button
+                  v-if="!b.isCurrent"
+                  type="button"
+                  class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
+                  style="color: var(--gk-red);"
+                  title="删除本地分支"
+                  @click.stop="emit('requestDeleteBranch', b.name)"
+                >
+                  删
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Remote Branches -->
+        <div class="border-b py-1" style="border-color: var(--gk-divider);">
+          <button
+            type="button"
+            class="w-full px-3 py-1.5 flex items-center justify-between text-xs font-semibold hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-muted);"
+            @click="openSections.remote = !openSections.remote"
+            @contextmenu="openContextMenu($event, { kind: 'section', section: 'remote' })"
+          >
+            <span class="flex items-center gap-1.5">
+              <ChevronIcon :expanded="openSections.remote" />
+              <span>远端分支 REMOTE</span>
+            </span>
+            <span class="font-mono-code" style="color: var(--gk-blue);">{{ filteredRemote.length }}</span>
+          </button>
+          <div v-if="openSections.remote">
+            <div
+              v-for="rb in filteredRemote"
+              :key="rb.fullName"
+              class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1 hover:bg-[var(--gk-hover)] cursor-pointer"
+              :style="isMenuTarget('remote-branch', rb.fullName) ? 'background: var(--gk-hover);' : ''"
+              :title="`${rb.name}（双击检出为本地分支，右键查看更多操作）`"
+              @dblclick="ws.runGitOp((r) => api.checkoutRemoteBranch(r, rb.name))"
+              @contextmenu="openContextMenu($event, { kind: 'remote-branch', branch: rb })"
+            >
+              <span class="font-mono-code text-[13px] truncate inline-flex items-center gap-1.5 min-w-0" style="color: var(--gk-muted);" :title="rb.name">
+                <CloudIcon style="color: var(--gk-blue);" />
+                <span class="truncate">{{ rb.name }}</span>
+              </span>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  class="px-1 rounded text-xs cursor-pointer"
+                  :class="isRefFiltered(rb.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
+                  :style="{ color: isRefFiltered(rb.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+                  title="在图谱中过滤该远端分支"
+                  @click.stop="ws.toggleBranchFilter(rb.fullName)"
+                >
+                  👁
+                </button>
+                <button
+                  type="button"
+                  class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 hover:underline cursor-pointer"
+                  style="color: var(--gk-blue);"
+                  title="预览差异并合并到当前分支"
+                  @click.stop="emit('requestMergeBranch', rb.name)"
+                >
+                  合并
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Stashes -->
+        <div class="border-b py-1" style="border-color: var(--gk-divider);">
+          <div
+            class="w-full px-3 py-1.5 flex items-center justify-between text-xs font-semibold hover:bg-[var(--gk-hover)]"
+            @contextmenu="openContextMenu($event, { kind: 'section', section: 'stashes' })"
+          >
+            <button
+              type="button"
+              class="flex-1 flex items-center gap-1.5 text-left cursor-pointer"
+              style="color: var(--gk-muted);"
+              @click="openSections.stashes = !openSections.stashes"
+            >
+              <ChevronIcon :expanded="openSections.stashes" />
+              <span>储藏 STASHES</span>
+            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                class="w-4 h-4 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer text-xs leading-none"
+                style="color: var(--gk-teal);"
+                title="新建命名储藏"
+                @click.stop="emit('openCreateStash')"
+              >
+                +
+              </button>
+              <span class="font-mono-code" style="color: var(--gk-blue);">{{ filteredStashes.length }}</span>
+            </div>
+          </div>
+          <div v-if="openSections.stashes">
+            <div
+              v-if="filteredStashes.length === 0"
+              class="pl-5 pr-2 py-1.5 text-xs"
+              style="color: var(--gk-dim);"
+              @contextmenu="openContextMenu($event, { kind: 'section', section: 'stashes' })"
+            >
+              暂无储藏记录
+            </div>
+            <div
+              v-for="s in filteredStashes"
+              :key="s.ref"
+              class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1.5 hover:bg-[var(--gk-hover)] cursor-pointer rounded-sm transition-colors"
+              :style="
+                tab?.selectedNode.kind === 'stash' && tab.selectedNode.ref === s.ref
+                  ? 'background: var(--gk-select);'
+                  : isMenuTarget('stash', s.ref)
+                    ? 'background: var(--gk-hover);'
+                    : ''
+              "
+              :title="`${s.message}\n${s.ref} · ${s.date || s.time}${s.date && s.time ? ` (${s.time})` : ''}`"
+              @click="ws.selectStashNode(s.ref)"
+              @contextmenu="openContextMenu($event, { kind: 'stash', stash: s })"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="text-[13px] truncate" style="color: var(--gk-text);">{{ s.message }}</div>
+                <div class="text-[11px] font-mono-code truncate" style="color: var(--gk-dim);">
+                  {{ s.ref }} · {{ s.date ? s.date.slice(0, 16) : s.time }}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="shrink-0 px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 hover:underline cursor-pointer"
+                style="color: var(--gk-teal);"
+                title="弹出此储藏并恢复到工作区"
+                @click.stop="ws.runGitOp((r) => api.stashPop(r, s.ref))"
+              >
+                弹出
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tags -->
+        <div class="py-1">
+          <div
+            class="w-full px-3 py-1.5 flex items-center justify-between text-xs font-semibold hover:bg-[var(--gk-hover)]"
+            @contextmenu="openContextMenu($event, { kind: 'section', section: 'tags' })"
+          >
+            <button
+              type="button"
+              class="flex-1 flex items-center gap-1.5 text-left cursor-pointer"
+              style="color: var(--gk-muted);"
+              @click="openSections.tags = !openSections.tags"
+            >
+              <ChevronIcon :expanded="openSections.tags" />
+              <span>标签 TAGS</span>
+            </button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                class="w-4 h-4 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer text-xs leading-none"
+                style="color: var(--gk-teal);"
+                title="在当前 HEAD 新建标签"
+                @click.stop="emit('openCreateTag', '')"
+              >
+                +
+              </button>
+              <span class="font-mono-code" style="color: var(--gk-blue);">{{ filteredTags.length }}</span>
+            </div>
+          </div>
+          <div v-if="openSections.tags" class="py-0.5">
+            <div
+              v-if="filteredTags.length === 0"
+              class="pl-5 pr-2 py-1.5 text-xs"
+              style="color: var(--gk-dim);"
+              @contextmenu="openContextMenu($event, { kind: 'section', section: 'tags' })"
+            >
+              暂无标签
+            </div>
+            <div
+              v-for="tg in filteredTags"
+              :key="tg"
+              class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1 hover:bg-[var(--gk-hover)] cursor-pointer"
+              :style="isMenuTarget('tag', tg) ? 'background: var(--gk-hover);' : ''"
+              :title="`标签 ${tg}（右键查看更多操作）`"
+              @contextmenu="openContextMenu($event, { kind: 'tag', tag: tg })"
+            >
+              <span class="font-mono-code text-[13px] truncate min-w-0" style="color: var(--gk-muted);">
+                🏷 {{ tg }}
+              </span>
+              <button
+                type="button"
+                class="px-1 rounded text-xs cursor-pointer shrink-0"
+                :class="isRefFiltered(`refs/tags/${tg}`) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
+                :style="{ color: isRefFiltered(`refs/tags/${tg}`) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+                title="在图谱中过滤/只看该标签历史"
+                @click.stop="ws.toggleBranchFilter(`refs/tags/${tg}`)"
+              >
+                👁
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- JETBRAINS-STYLE PROJECT FILE TREE (matches Image 2) -->
+    <template v-else>
+      <div class="px-3 py-2 flex items-center justify-between border-b" style="border-color: var(--gk-divider);">
+        <span class="text-[13px] font-semibold" style="color: var(--gk-text);">项目</span>
+        <div class="flex items-center gap-0.5" style="color: var(--gk-muted);">
+          <button
+            type="button"
+            class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            title="在项目根目录新建文件"
+            @click="emit('requestCreateFile', '')"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M4 2.5h5l3 3V13.5H4z" />
+              <path d="M8 7v4M6 9h4" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            title="在项目根目录新建文件夹"
+            @click="emit('requestCreateFolder', '')"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.3h4.8A1.5 1.5 0 0 1 14 5.8v5.7A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
+              <path d="M8 7v3.5M6.25 8.75h3.5" />
+            </svg>
+          </button>
+          <button
+            v-if="tab"
+            type="button"
+            class="px-1.5 py-0.5 rounded text-xs hover:bg-[var(--gk-hover)] cursor-pointer"
+            :style="{ color: tab.showHiddenFiles ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+            title="显示 / 隐藏以 . 开头的文件"
+            @click="tab.showHiddenFiles = !tab.showHiddenFiles"
+          >
+            {{ tab.showHiddenFiles ? '显隐:开' : '显隐:关' }}
+          </button>
+          <button
+            type="button"
+            class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            title="全部折叠目录"
+            @click="collapseAllDirs"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M4 5l4 3 4-3M4 11l4-3 4 3" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            title="刷新文件树"
+            @click="refreshFileTree"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="px-2 py-1.5 border-b" style="border-color: var(--gk-divider);">
+        <input
+          v-model="filterText"
+          type="text"
+          placeholder="筛选顶层文件或文件夹..."
+          class="w-full px-2.5 py-1 rounded text-[13px] focus:outline-none"
+          style="background: var(--gk-inset); border: 1px solid var(--gk-border); color: var(--gk-text);"
+        />
+      </div>
+
+      <div
+        class="flex-1 overflow-y-auto p-1.5 space-y-0.5"
+        data-file-tree-drop-dir=""
+        @scroll="closeContextMenu"
+        @contextmenu="openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
+        @dragover.prevent="dragOverDir = ''"
+        @dragleave.self="dragOverDir = null"
+        @drop="dragOverDir = null"
+      >
+        <!-- Highlighted Root Project Bar -->
+        <button
+          v-if="tab"
+          type="button"
+          class="w-full text-left px-2 py-1.5 rounded-md flex items-center gap-1.5 cursor-pointer"
+          data-file-tree-drop-dir=""
+          :style="{
+            background: 'var(--gk-tree-root)',
+            outline: dragOverDir === '' ? '1px dashed var(--gk-teal)' : 'none'
+          }"
+          title="右键可新建文件/文件夹或粘贴外部文件到根目录"
+          @click="rootExpanded = !rootExpanded"
+          @contextmenu="openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
+          @dragover.prevent.stop="dragOverDir = ''"
+          @drop="dragOverDir = null"
+        >
+          <ChevronIcon :expanded="rootExpanded" style="color: var(--gk-text);" />
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="color: var(--gk-text);">
+            <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.3h4.8A1.5 1.5 0 0 1 14 5.8v5.7A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
+          </svg>
+          <span class="text-[13.5px] font-semibold truncate" style="color: var(--gk-text);">{{ tab.repoName }}</span>
+          <span class="text-xs truncate opacity-70" style="color: var(--gk-muted);" :title="tab.repoPath">{{ tab.repoPath }}</span>
+        </button>
+
+        <div v-if="flattenedTree.length === 0 && rootExpanded" class="px-3 py-6 text-center text-xs" style="color: var(--gk-dim);">
+          目录为空或未匹配到文件（可右键新建或粘贴文件）
+        </div>
+
+        <button
+          v-for="item in flattenedTree"
+          :key="item.entry.relPath"
+          type="button"
+          class="w-full text-left pr-2.5 py-1 rounded flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
+          :data-file-tree-drop-dir="item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
+          :style="{
+            paddingLeft: `${12 + item.depth * 16}px`,
+            background:
+              tab?.activeCodeFile === item.entry.relPath
+                ? 'var(--gk-select)'
+                : isMenuTarget('file-entry', item.entry.relPath)
+                  ? 'var(--gk-hover)'
+                  : '',
+            outline:
+              item.entry.isDir && dragOverDir === item.entry.relPath
+                ? '1px dashed var(--gk-teal)'
+                : 'none'
+          }"
+          :title="`${item.entry.relPath}（右键管理文件）`"
+          @click="item.entry.isDir ? toggleDir(item.entry.relPath) : ws.openCodeTab(item.entry.relPath)"
+          @contextmenu="
+            openContextMenu($event, {
+              kind: 'file-entry',
+              entry: item.entry,
+              targetDir: item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)
+            })
+          "
+          @dragover.prevent.stop="dragOverDir = item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
+          @drop="dragOverDir = null"
+        >
+          <span class="flex items-center gap-1.5 min-w-0">
+            <!-- Folder Chevron + Folder Icon -->
+            <template v-if="item.entry.isDir">
+              <ChevronIcon :expanded="isDirExpanded(item.entry.relPath)" style="color: var(--gk-muted);" />
+              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="color: var(--gk-muted);">
+                <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.3h4.8A1.5 1.5 0 0 1 14 5.8v5.7A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
+              </svg>
+            </template>
+
+            <!-- Colored File Type Badge -->
+            <template v-else>
+              <span class="w-4 shrink-0" />
+              <span
+                class="w-[18px] h-[18px] shrink-0 inline-flex items-center justify-center font-mono-code text-[10px] font-extrabold rounded-[4px] leading-none"
+                :style="{
+                  background: getFileIconSpec(item.entry.name).pillBg,
+                  color: getFileIconSpec(item.entry.name).pillFg
+                }"
+              >
+                {{ getFileIconSpec(item.entry.name).badge }}
+              </span>
+            </template>
+
+            <span
+              class="text-[13.5px] truncate"
+              :style="{
+                color: fileChangeStatus(item.entry.relPath)
+                  ? 'var(--gk-blue)'
+                  : 'var(--gk-text)'
+              }"
+            >
+              {{ item.entry.name }}
+            </span>
+          </span>
+
+          <span v-if="!item.entry.isDir" class="flex items-center gap-1 shrink-0">
+            <span
+              v-if="tab && item.entry.relPath in tab.dirtyFiles"
+              class="w-2 h-2 rounded-full"
+              style="background: var(--gk-amber);"
+              title="未保存"
+            />
+            <span
+              v-if="fileChangeStatus(item.entry.relPath)"
+              class="font-mono-code text-xs font-semibold"
+              style="color: var(--gk-amber);"
+            >
+              {{ fileChangeStatus(item.entry.relPath) }}
+            </span>
+          </span>
+        </button>
+      </div>
+    </template>
+
+    <!-- Sidebar Git References Context Menu -->
+    <div
+      v-if="contextMenu"
+      class="fixed z-50 w-[248px] rounded-lg border shadow-2xl py-1.5 text-[13px] select-none"
+        :style="{
+          left: `${contextMenu.x}px`,
+          top: `${contextMenu.y}px`,
+          background: 'var(--gk-right)',
+          borderColor: 'var(--gk-border)',
+          color: 'var(--gk-text)'
+        }"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <!-- Local Branch Menu -->
+        <template v-if="contextMenu.target.kind === 'local-branch'">
+          <div class="px-3 py-1.5 border-b mb-1 flex items-center justify-between gap-2" style="border-color: var(--gk-divider);">
+            <span class="font-mono-code text-xs truncate" style="color: var(--gk-teal);">
+              {{ contextMenu.target.branch.name }}
+            </span>
+            <span
+              v-if="contextMenu.target.branch.isCurrent"
+              class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium"
+              style="background: rgba(25,198,200,0.16); color: var(--gk-teal);"
+            >
+              当前分支
+            </span>
+          </div>
+
+          <button
+            v-if="!contextMenu.target.branch.isCurrent"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="runCheckoutLocal(contextMenu.target.branch.name)"
+          >
+            ⇄ 切换到此分支 (Checkout)
+          </button>
+
+          <template v-if="contextMenu.target.branch.isCurrent">
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              :disabled="ws.busyOp"
+              @click="runPullCurrent()"
+            >
+              ↓ 拉取最新更新 (Pull)
+            </button>
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              :disabled="ws.busyOp"
+              @click="emit('requestPush'); closeContextMenu()"
+            >
+              ↑ 推送当前分支到远端...
+            </button>
+          </template>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            🌿 基于此分支新建分支...
+          </button>
+
+          <template v-if="!contextMenu.target.branch.isCurrent">
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              :disabled="ws.busyOp"
+              @click="emit('requestMergeBranch', contextMenu.target.branch.name); closeContextMenu()"
+            >
+              ⑂ 合并到当前分支...
+            </button>
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              :disabled="ws.busyOp"
+              @click="emit('requestRebaseBranch', contextMenu.target.branch.name); closeContextMenu()"
+            >
+              ⤴ 将当前分支变基到此分支...
+            </button>
+          </template>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="ws.toggleBranchFilter(contextMenu.target.branch.fullName); closeContextMenu()"
+          >
+            {{ isRefFiltered(contextMenu.target.branch.fullName) ? '👁 取消图谱分支过滤' : '👁 在图谱中只看此分支' }}
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="emit('requestRenameBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            ✎ 重命名分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('openCreateTag', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            🏷 在此分支新建标签...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(contextMenu.target.branch.name, '分支名称')"
+          >
+            📋 复制分支名称
+          </button>
+
+          <template v-if="!contextMenu.target.branch.isCurrent">
+            <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              style="color: var(--gk-red);"
+              :disabled="ws.busyOp"
+              @click="emit('requestDeleteBranch', contextMenu.target.branch.name); closeContextMenu()"
+            >
+              ✕ 删除本地分支...
+            </button>
+          </template>
+        </template>
+
+        <!-- Remote Branch Menu -->
+        <template v-else-if="contextMenu.target.kind === 'remote-branch'">
+          <div class="px-3 py-1.5 border-b mb-1 flex items-center justify-between gap-2" style="border-color: var(--gk-divider);">
+            <span class="font-mono-code text-xs truncate" style="color: var(--gk-blue);">
+              {{ contextMenu.target.branch.name }}
+            </span>
+            <span class="shrink-0 text-[10px]" style="color: var(--gk-dim);">远端</span>
+          </div>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 truncate"
+            :disabled="ws.busyOp"
+            @click="runCheckoutRemote(contextMenu.target.branch.name)"
+          >
+            ⬇ 检出为本地分支 ({{ remoteLocalShortName(contextMenu.target.branch.name) }})
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            🌿 基于此远端分支新建分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="emit('requestMergeBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            ⑂ 合并到当前分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="emit('requestRebaseBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            ⤴ 将当前分支变基到此分支...
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="runFetchAll()"
+          >
+            ↻ 抓取远端最新状态 (Fetch)
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="ws.toggleBranchFilter(contextMenu.target.branch.fullName); closeContextMenu()"
+          >
+            {{ isRefFiltered(contextMenu.target.branch.fullName) ? '👁 取消图谱分支过滤' : '👁 在图谱中只看此分支' }}
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(contextMenu.target.branch.name, '远端分支名称')"
+          >
+            📋 复制分支名称
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            style="color: var(--gk-red);"
+            :disabled="ws.busyOp"
+            @click="emit('requestDeleteRemoteBranch', contextMenu.target.branch.name); closeContextMenu()"
+          >
+            ✕ 删除远端分支...
+          </button>
+        </template>
+
+        <!-- Stash Item Menu -->
+        <template v-else-if="contextMenu.target.kind === 'stash'">
+          <div class="px-3 py-1.5 border-b mb-1" style="border-color: var(--gk-divider);">
+            <div class="font-mono-code text-xs" style="color: var(--gk-teal);">
+              {{ contextMenu.target.stash.ref }}
+            </div>
+            <div class="text-xs truncate" style="color: var(--gk-muted);">
+              {{ contextMenu.target.stash.message }}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="ws.selectStashNode(contextMenu.target.stash.ref); closeContextMenu()"
+          >
+            🔍 查看储藏文件与差异
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="runStashApply(contextMenu.target.stash.ref)"
+          >
+            📥 应用储藏 (Apply，保留记录)
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="runStashPop(contextMenu.target.stash.ref)"
+          >
+            📤 弹出储藏 (Pop，恢复并移除)
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('openCreateStash'); closeContextMenu()"
+          >
+            ＋ 新建命名储藏...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(contextMenu.target.stash.message, '储藏说明')"
+          >
+            📋 复制储藏说明
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            style="color: var(--gk-red);"
+            :disabled="ws.busyOp"
+            @click="emit('requestDropStash', contextMenu.target.stash.ref, contextMenu.target.stash.message); closeContextMenu()"
+          >
+            ✕ 删除此储藏 (Drop)...
+          </button>
+        </template>
+
+        <!-- Tag Item Menu -->
+        <template v-else-if="contextMenu.target.kind === 'tag'">
+          <div class="px-3 py-1.5 border-b mb-1 flex items-center justify-between gap-2" style="border-color: var(--gk-divider);">
+            <span class="font-mono-code text-xs truncate" style="color: var(--gk-amber);">
+              🏷 {{ contextMenu.target.tag }}
+            </span>
+            <span class="shrink-0 text-[10px]" style="color: var(--gk-dim);">标签</span>
+          </div>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateBranch', contextMenu.target.tag); closeContextMenu()"
+          >
+            🌿 基于此标签新建分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="emit('requestCheckoutTag', contextMenu.target.tag); closeContextMenu()"
+          >
+            ⇄ 检出此标签 (游离 HEAD)...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="ws.toggleBranchFilter(`refs/tags/${contextMenu.target.tag}`); closeContextMenu()"
+          >
+            {{ isRefFiltered(`refs/tags/${contextMenu.target.tag}`) ? '👁 取消图谱标签过滤' : '👁 在图谱中只看此标签历史' }}
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp || (snap?.remotes.length || 0) === 0"
+            @click="runPushTag(contextMenu.target.tag)"
+          >
+            ↑ 推送此标签到远端
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(contextMenu.target.tag, '标签名称')"
+          >
+            📋 复制标签名称
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            style="color: var(--gk-red);"
+            :disabled="ws.busyOp"
+            @click="emit('requestDeleteTag', contextMenu.target.tag, false); closeContextMenu()"
+          >
+            ✕ 删除本地标签...
+          </button>
+
+          <button
+            v-if="(snap?.remotes.length || 0) > 0"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            style="color: var(--gk-red);"
+            :disabled="ws.busyOp"
+            @click="emit('requestDeleteTag', contextMenu.target.tag, true); closeContextMenu()"
+          >
+            ✕ 删除本地及远端标签...
+          </button>
+        </template>
+
+        <!-- Section Header Menu -->
+        <template v-else-if="contextMenu.target.kind === 'section'">
+          <button
+            v-if="contextMenu.target.section === 'local'"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateBranch', ''); closeContextMenu()"
+          >
+            🌿 新建本地分支...
+          </button>
+          <button
+            v-else-if="contextMenu.target.section === 'remote'"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+            :disabled="ws.busyOp"
+            @click="ws.runGitOp((r) => api.fetchRepo(r)); closeContextMenu()"
+          >
+            ↻ 抓取远端最新状态 (Fetch)
+          </button>
+          <button
+            v-else-if="contextMenu.target.section === 'stashes'"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('openCreateStash'); closeContextMenu()"
+          >
+            ＋ 新建命名储藏...
+          </button>
+          <button
+            v-else-if="contextMenu.target.section === 'tags'"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('openCreateTag', ''); closeContextMenu()"
+          >
+            🏷 在当前 HEAD 新建标签...
+          </button>
+        </template>
+
+        <!-- Project File Tree Context Menu -->
+        <template v-else-if="contextMenu.target.kind === 'file-entry'">
+          <div class="px-3 py-1.5 border-b mb-1" style="border-color: var(--gk-divider);">
+            <div class="text-xs font-medium truncate" style="color: var(--gk-teal);">
+              {{ contextMenu.target.entry ? contextMenu.target.entry.name : tab?.repoName || '项目根目录' }}
+            </div>
+            <div class="font-mono-code text-[11px] truncate" style="color: var(--gk-dim);">
+              {{ contextMenu.target.targetDir ? `目标目录：${contextMenu.target.targetDir}` : '目标目录：项目根目录' }}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateFile', contextMenu.target.targetDir); closeContextMenu()"
+          >
+            📄 新建文件...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="emit('requestCreateFolder', contextMenu.target.targetDir); closeContextMenu()"
+          >
+            📁 新建文件夹...
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            v-if="activeRepoClipboard"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer truncate"
+            style="color: var(--gk-teal);"
+            @click="pasteAppClipboardToDir(contextMenu.target.targetDir)"
+          >
+            📋 粘贴「{{ fileBaseName(activeRepoClipboard.relPath) }}」到这里 ({{ activeRepoClipboard.mode === 'cut' ? '移动' : '复制' }})
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="pasteSystemClipboardToDir(contextMenu.target.targetDir)"
+          >
+            📥 粘贴系统剪贴板文件到这里
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="pickSystemFilesToDir(contextMenu.target.targetDir)"
+          >
+            📎 选择本机文件复制到这里...
+          </button>
+
+          <template v-if="contextMenu.target.entry">
+            <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              @click="copyEntryToAppClipboard(contextMenu.target.entry, 'copy')"
+            >
+              ⧉ 复制
+            </button>
+
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              @click="copyEntryToAppClipboard(contextMenu.target.entry, 'cut')"
+            >
+              ✂ 剪切
+            </button>
+
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              @click="emit('requestRenameEntry', contextMenu.target.entry.relPath, contextMenu.target.entry.name); closeContextMenu()"
+            >
+              ✎ 重命名...
+            </button>
+          </template>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+          <button
+            v-if="contextMenu.target.entry"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(contextMenu.target.entry.relPath, '相对路径')"
+          >
+            🔗 复制相对路径
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="copyText(buildAbsPath(contextMenu.target.entry?.relPath || ''), '绝对路径')"
+          >
+            🔗 复制绝对路径
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            @click="revealEntryInOS(contextMenu.target.entry?.relPath || '')"
+          >
+            📂 在访达 / 资源管理器中显示
+          </button>
+
+          <template v-if="contextMenu.target.entry">
+            <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+            <button
+              type="button"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              style="color: var(--gk-red);"
+              @click="emit('requestDeleteEntry', contextMenu.target.entry.relPath, contextMenu.target.entry.isDir); closeContextMenu()"
+            >
+              ✕ 删除{{ contextMenu.target.entry.isDir ? '文件夹' : '文件' }}...
+            </button>
+          </template>
+        </template>
+      </div>
+  </aside>
+</template>
