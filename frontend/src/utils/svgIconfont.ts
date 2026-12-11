@@ -1014,7 +1014,7 @@ function resolveNodeStyle(
 
   return {
     fill: merged['fill'] ?? parent.fill,
-    fillRule: merged['fill-rule'] ?? parent.fillRule,
+    fillRule: (merged['fill-rule'] || merged['clip-rule'] || parent.fillRule).toLowerCase(),
     fillOpacity: parseNum(merged['fill-opacity'], parent.fillOpacity),
     stroke: merged['stroke'] ?? parent.stroke,
     strokeWidth: parseNum(merged['stroke-width'], parent.strokeWidth),
@@ -1140,6 +1140,7 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
     d: string
     fill: string
     fillRule: string
+    opacity: number
   }
 
   const emittedPaths: EmittedPath[] = []
@@ -1209,7 +1210,8 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
           emittedPaths.push({
             d,
             fill: style.fill.startsWith('url(') ? '#000000' : style.fill,
-            fillRule: style.fillRule
+            fillRule: style.fillRule,
+            opacity: Math.max(0, Math.min(1, style.opacity * style.fillOpacity))
           })
         }
       }
@@ -1230,7 +1232,8 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
             emittedPaths.push({
               d,
               fill: style.stroke.startsWith('url(') ? '#000000' : style.stroke,
-              fillRule: 'evenodd'
+              fillRule: 'evenodd',
+              opacity: Math.max(0, Math.min(1, style.opacity * style.strokeOpacity))
             })
           }
         } else {
@@ -1295,6 +1298,9 @@ export function normalizeSvgForIconfont(rawSvg: string, options: SvgNormalizeOpt
     }
     if (p.fillRule === 'evenodd') {
       attrs.push('fill-rule="evenodd"')
+    }
+    if (p.opacity < 0.995) {
+      attrs.push(`fill-opacity="${fmtNum(p.opacity, 3)}"`)
     }
     return `  <path ${attrs.join(' ')} />`
   })

@@ -4,8 +4,8 @@ import {git} from '../models';
 import {state} from '../models';
 import {ai} from '../models';
 import {terminal} from '../models';
-import {main} from '../models';
 import {fs} from '../models';
+import {main} from '../models';
 
 export function AIExecutePlannedCommand(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 
@@ -37,6 +37,8 @@ export function Commit(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise
 
 export function ContinueOperation(arg1:string,arg2:string):Promise<git.OpResult>;
 
+export function ConvertSvgWithInkscape(arg1:string):Promise<string>;
+
 export function CopyEntry(arg1:string,arg2:string,arg3:string):Promise<string>;
 
 export function CreateBranch(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
@@ -56,6 +58,8 @@ export function DeleteEntry(arg1:string,arg2:string):Promise<void>;
 export function DeleteRemoteBranch(arg1:string,arg2:string):Promise<git.OpResult>;
 
 export function DeleteTag(arg1:string,arg2:string,arg3:boolean,arg4:string):Promise<git.OpResult>;
+
+export function DetectInkscape():Promise<fs.InkscapeInfo>;
 
 export function DiscardFiles(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 
@@ -131,7 +135,11 @@ export function RevertCommit(arg1:string,arg2:string):Promise<git.OpResult>;
 
 export function SaveAppState(arg1:state.AppState):Promise<void>;
 
+export function SaveBase64FileDialog(arg1:string,arg2:string):Promise<string>;
+
 export function SaveResolvedConflict(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
+
+export function SaveTextFileDialog(arg1:string,arg2:string):Promise<string>;
 
 export function ScanWorkspaceRepos(arg1:string):Promise<Array<git.RepoBrief>>;
 

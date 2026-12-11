@@ -1,24 +1,32 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
+import * as api from '../api/wails'
+import type { InkscapeInfo } from '../api/wails'
 import { formatByteSize } from '../utils/imageBase64'
 import {
   normalizeSvgForIconfont,
   type SvgColorMode,
   type SvgNormalizeResult
 } from '../utils/svgIconfont'
-import { createZipBlob } from '../utils/zipPack'
+import { createZipBytes } from '../utils/zipPack'
 
 interface SvgBatchItem {
   id: string
   name: string
   rawSvg: string
+  inkscapeRawSvg?: string
+  processing?: boolean
   result: SvgNormalizeResult
 }
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const dragActive = ref(false)
 
-const colorMode = ref<SvgColorMode>('strip')
+const engineMode = ref<'builtin' | 'inkscape'>('builtin')
+const inkscapeInfo = ref<InkscapeInfo>({ available: false, path: '', version: '' })
+const batchConverting = ref(false)
+
+const colorMode = ref<SvgColorMode>('keep')
 const outlineStroke = ref(true)
 const paddingPercent = ref(0)
 
@@ -49,26 +57,84 @@ const sampleSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24
 const activeItem = computed(() => items.value.find((it) => it.id === activeId.value) || null)
 const validItems = computed(() => items.value.filter((it) => it.result.ok))
 
-function runNormalize(rawSvg: string): SvgNormalizeResult {
-  return normalizeSvgForIconfont(rawSvg, {
+function runNormalize(rawSvg: string, sourceOverride?: string): SvgNormalizeResult {
+  const input = sourceOverride || rawSvg
+  return normalizeSvgForIconfont(input, {
     targetSize: 1024,
     paddingPercent: paddingPercent.value,
     colorMode: colorMode.value,
-    outlineStroke: outlineStroke.value,
+    outlineStroke: engineMode.value === 'inkscape' ? false : outlineStroke.value,
     precision: 2
   })
 }
 
-function reprocessAll() {
+async function processSingleWithActiveEngine(item: SvgBatchItem) {
+  if (engineMode.value === 'inkscape' && inkscapeInfo.value.available && item.rawSvg.trim()) {
+    item.processing = true
+    try {
+      const converted = await api.convertSvgWithInkscape(item.rawSvg)
+      item.inkscapeRawSvg = converted
+      const res = runNormalize(item.rawSvg, converted)
+      res.issues.unshift({
+        code: 'inkscape-engine',
+        severity: 'fixed',
+        message: `已使用本机 ${inkscapeInfo.value.version || 'Inkscape'} 完成对象/描边/文字转路径`
+      })
+      item.result = res
+    } catch (err) {
+      item.result = {
+        ...runNormalize(item.rawSvg),
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      }
+    } finally {
+      item.processing = false
+    }
+    return
+  }
+  item.result = runNormalize(item.rawSvg)
+}
+
+async function reprocessAll() {
+  if (engineMode.value === 'inkscape' && inkscapeInfo.value.available) {
+    batchConverting.value = true
+    try {
+      for (const it of items.value) {
+        if (it.inkscapeRawSvg) {
+          const res = runNormalize(it.rawSvg, it.inkscapeRawSvg)
+          res.issues.unshift({
+            code: 'inkscape-engine',
+            severity: 'fixed',
+            message: `已使用本机 ${inkscapeInfo.value.version || 'Inkscape'} 完成对象/描边/文字转路径`
+          })
+          it.result = res
+        } else {
+          await processSingleWithActiveEngine(it)
+        }
+      }
+    } finally {
+      batchConverting.value = false
+    }
+    return
+  }
   items.value = items.value.map((it) => ({
     ...it,
     result: runNormalize(it.rawSvg)
   }))
 }
 
-watch([colorMode, outlineStroke, paddingPercent], () => {
+watch([colorMode, outlineStroke, paddingPercent, engineMode], () => {
   if (items.value.length > 0) {
-    reprocessAll()
+    void reprocessAll()
+  }
+})
+
+onMounted(async () => {
+  try {
+    const info = await api.detectInkscape()
+    inkscapeInfo.value = info
+  } catch {
+    // Ignore outside desktop runtime
   }
 })
 
@@ -89,28 +155,44 @@ function addSvgItem(name: string, rawSvg: string, select = true) {
   if (select || !activeId.value) {
     activeId.value = id
   }
+  if (engineMode.value === 'inkscape' && inkscapeInfo.value.available && rawSvg.trim()) {
+    void processSingleWithActiveEngine(items.value[items.value.length - 1])
+  }
 }
 
 async function handleFiles(fileList: FileList | File[]) {
   const arr = Array.from(fileList)
   let firstAddedId = ''
+  const addedItems: SvgBatchItem[] = []
   for (const file of arr) {
     if (!file.name.toLowerCase().endsWith('.svg') && file.type !== 'image/svg+xml') {
       continue
     }
     const text = await file.text()
     const id = `svg-${Date.now()}-${seq++}`
-    items.value.push({
+    const item: SvgBatchItem = {
       id,
       name: ensureSvgFileName(file.name),
       rawSvg: text,
       result: runNormalize(text)
-    })
+    }
+    items.value.push(item)
+    addedItems.push(items.value[items.value.length - 1])
     if (!firstAddedId) firstAddedId = id
   }
   if (firstAddedId) {
     activeId.value = firstAddedId
     codeTab.value = 'output'
+  }
+  if (engineMode.value === 'inkscape' && inkscapeInfo.value.available && addedItems.length > 0) {
+    batchConverting.value = true
+    try {
+      for (const it of addedItems) {
+        await processSingleWithActiveEngine(it)
+      }
+    } finally {
+      batchConverting.value = false
+    }
   }
 }
 
@@ -148,7 +230,12 @@ function onActiveRawInput(ev: Event) {
   if (!it) return
   const nextRaw = (ev.target as HTMLTextAreaElement).value
   it.rawSvg = nextRaw
-  it.result = runNormalize(nextRaw)
+  it.inkscapeRawSvg = undefined
+  if (engineMode.value === 'inkscape' && inkscapeInfo.value.available) {
+    void processSingleWithActiveEngine(it)
+  } else {
+    it.result = runNormalize(nextRaw)
+  }
 }
 
 function removeItem(id: string) {
@@ -210,17 +297,33 @@ function copyAllSvgs() {
   void copyText(combined, `全部 ${okList.length} 个规范 SVG`)
 }
 
-function downloadSingleSvg(item: SvgBatchItem) {
+function showStatusTip(msg: string) {
+  copyTip.value = msg
+  if (copyTimer) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    copyTip.value = ''
+  }, 2600)
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunkSize = 0x8000
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
+}
+
+async function downloadSingleSvg(item: SvgBatchItem) {
   if (!item.result.ok) return
-  const blob = new Blob([item.result.outputSvg], { type: 'image/svg+xml;charset=utf-8' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = item.name
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  try {
+    const saved = await api.saveTextFileDialog(item.name, item.result.outputSvg)
+    if (saved) {
+      showStatusTip(`✓ 已保存 ${item.name}`)
+    }
+  } catch (err) {
+    showStatusTip(`保存失败：${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 
 function deduplicateZipName(rawName: string, used: Set<string>): string {
@@ -235,11 +338,11 @@ function deduplicateZipName(rawName: string, used: Set<string>): string {
   return candidate
 }
 
-function exportBatchZip() {
+async function exportBatchZip() {
   const okList = validItems.value
   if (okList.length === 0) return
   if (okList.length === 1) {
-    downloadSingleSvg(okList[0])
+    await downloadSingleSvg(okList[0])
     return
   }
   const usedNames = new Set<string>()
@@ -247,15 +350,17 @@ function exportBatchZip() {
     name: deduplicateZipName(it.name, usedNames),
     content: it.result.outputSvg
   }))
-  const blob = createZipBlob(entries)
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `iconfont-svgs-${okList.length}.zip`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
+  try {
+    const zipBytes = createZipBytes(entries)
+    const b64 = uint8ToBase64(zipBytes)
+    const zipName = `iconfont-svgs-${okList.length}.zip`
+    const saved = await api.saveBase64FileDialog(zipName, b64)
+    if (saved) {
+      showStatusTip(`✓ 已导出 ${zipName}`)
+    }
+  } catch (err) {
+    showStatusTip(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+  }
 }
 </script>
 
@@ -315,22 +420,44 @@ function exportBatchZip() {
           style="border-color: var(--gk-divider);"
         >
           <label class="flex items-center gap-1.5" style="color: var(--gk-muted);">
+            <span>引擎</span>
+            <select
+              v-model="engineMode"
+              class="px-2 py-0.5 rounded border text-xs cursor-pointer focus:outline-none"
+              style="background: var(--gk-inset); border-color: var(--gk-border); color: var(--gk-text);"
+              :title="inkscapeInfo.available ? `检测到本机 ${inkscapeInfo.version}` : '未检测到本机 Inkscape，默认使用内置引擎'"
+            >
+              <option value="builtin">内置快速引擎</option>
+              <option v-if="inkscapeInfo.available" value="inkscape">
+                Inkscape 原生引擎 ({{ inkscapeInfo.version || '已安装' }})
+              </option>
+            </select>
+          </label>
+
+          <label class="flex items-center gap-1.5" style="color: var(--gk-muted);">
             <span>颜色</span>
             <select
               v-model="colorMode"
               class="px-2 py-0.5 rounded border text-xs cursor-pointer focus:outline-none"
               style="background: var(--gk-inset); border-color: var(--gk-border); color: var(--gk-text);"
             >
-              <option value="strip">去色（iconfont 单色推荐）</option>
+              <option value="keep">保留原色（与 Inkscape 一致，推荐）</option>
+              <option value="strip">单色去色（仅限纯单色图标）</option>
               <option value="currentColor">统一 currentColor</option>
-              <option value="keep">保留多色</option>
             </select>
           </label>
 
-          <label class="flex items-center gap-1.5 cursor-pointer" style="color: var(--gk-text);">
+          <label v-if="engineMode === 'builtin'" class="flex items-center gap-1.5 cursor-pointer" style="color: var(--gk-text);">
             <input v-model="outlineStroke" type="checkbox" class="accent-[var(--gk-teal)] cursor-pointer" />
             <span>描边转轮廓</span>
           </label>
+          <span
+            v-else-if="batchConverting"
+            class="px-2 py-0.5 rounded text-[11px]"
+            style="background: rgba(63,182,198,0.16); color: var(--gk-teal);"
+          >
+            Inkscape 转曲处理中...
+          </span>
 
           <label class="flex items-center gap-1.5" style="color: var(--gk-muted);">
             <span>留白</span>

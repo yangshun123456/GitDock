@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import * as api from '../api/wails'
 import {
   buildCssBackground,
   buildImgTag,
@@ -259,16 +260,30 @@ function copyCssBg() {
   void copySnippet(buildCssBackground(currentDataUrl.value), ' CSS background')
 }
 
-function downloadImage() {
+async function downloadImage() {
   if (!currentDataUrl.value) return
   const ext = mimeToExtension(currentMime.value || 'image/png')
   const base = (sourceFileName.value || 'image').replace(/\.[^.]+$/, '')
-  const a = document.createElement('a')
-  a.href = currentDataUrl.value
-  a.download = `${base}.${ext}`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
+  const filename = `${base}.${ext}`
+  try {
+    let saved = ''
+    if (currentDataUrl.value.includes(';base64,')) {
+      saved = await api.saveBase64FileDialog(filename, currentDataUrl.value)
+    } else {
+      const comma = currentDataUrl.value.indexOf(',')
+      const text = comma >= 0 ? decodeURIComponent(currentDataUrl.value.slice(comma + 1)) : currentDataUrl.value
+      saved = await api.saveTextFileDialog(filename, text)
+    }
+    if (saved) {
+      copyTip.value = `✓ 已保存 ${filename}`
+      if (copyTimer) clearTimeout(copyTimer)
+      copyTimer = setTimeout(() => {
+        copyTip.value = ''
+      }, 2400)
+    }
+  } catch (err) {
+    parseError.value = `保存图片失败：${err instanceof Error ? err.message : String(err)}`
+  }
 }
 
 watch([outputFormat, quality], () => {

@@ -228,6 +228,22 @@ export namespace fs {
 	        this.size = source["size"];
 	    }
 	}
+	export class InkscapeInfo {
+	    available: boolean;
+	    path: string;
+	    version: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new InkscapeInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.available = source["available"];
+	        this.path = source["path"];
+	        this.version = source["version"];
+	    }
+	}
 	export class TextFileContent {
 	    relPath: string;
 	    content: string;

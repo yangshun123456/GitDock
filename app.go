@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"strings"
 
 	"gitdock/internal/ai"
 	"gitdock/internal/fs"
@@ -393,6 +395,52 @@ func (a *App) RevealInFileManager(repoPath, relPath string) error {
 
 func (a *App) ReadExternalFile(absPath string) (fs.TextFileContent, error) {
 	return fs.ReadExternalFile(absPath)
+}
+
+func (a *App) DetectInkscape() fs.InkscapeInfo {
+	return fs.DetectInkscape()
+}
+
+func (a *App) ConvertSvgWithInkscape(rawSvg string) (string, error) {
+	return fs.ConvertSvgWithInkscape(rawSvg)
+}
+
+// SaveTextFileDialog opens a native OS Save dialog and writes UTF-8 text content to the chosen path.
+func (a *App) SaveTextFileDialog(defaultFilename, content string) (string, error) {
+	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "保存文件",
+		DefaultFilename: defaultFilename,
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	if err := os.WriteFile(target, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+// SaveBase64FileDialog opens a native OS Save dialog and writes decoded binary bytes (ZIP / PNG / WebP) to disk.
+func (a *App) SaveBase64FileDialog(defaultFilename, base64Data string) (string, error) {
+	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "保存文件",
+		DefaultFilename: defaultFilename,
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	payload := strings.TrimSpace(base64Data)
+	if idx := strings.Index(payload, "base64,"); idx >= 0 {
+		payload = payload[idx+len("base64,"):]
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(target, raw, 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // =========================================================================

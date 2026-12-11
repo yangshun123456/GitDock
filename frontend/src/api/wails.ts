@@ -314,6 +314,12 @@ export interface FileEntry {
   size: number
 }
 
+export interface InkscapeInfo {
+  available: boolean
+  path: string
+  version: string
+}
+
 export interface TextFileContent {
   relPath: string
   content: string
@@ -515,6 +521,18 @@ export const revealInFileManager = (repoPath: string, relPath: string): Promise<
 
 export const readExternalFile = (absPath: string): Promise<TextFileContent> =>
   AppBindings.ReadExternalFile(absPath)
+
+export const saveTextFileDialog = (defaultFilename: string, content: string): Promise<string> =>
+  AppBindings.SaveTextFileDialog(defaultFilename, content)
+
+export const saveBase64FileDialog = (defaultFilename: string, base64Data: string): Promise<string> =>
+  AppBindings.SaveBase64FileDialog(defaultFilename, base64Data)
+
+export const detectInkscape = (): Promise<InkscapeInfo> =>
+  AppBindings.DetectInkscape()
+
+export const convertSvgWithInkscape = (rawSvg: string): Promise<string> =>
+  AppBindings.ConvertSvgWithInkscape(rawSvg)
 
 export function onNativeFileDrop(handler: (x: number, y: number, paths: string[]) => void): () => void {
   try {

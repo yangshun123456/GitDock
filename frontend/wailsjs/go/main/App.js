@@ -62,6 +62,10 @@ export function ContinueOperation(arg1, arg2) {
   return window['go']['main']['App']['ContinueOperation'](arg1, arg2);
 }
 
+export function ConvertSvgWithInkscape(arg1) {
+  return window['go']['main']['App']['ConvertSvgWithInkscape'](arg1);
+}
+
 export function CopyEntry(arg1, arg2, arg3) {
   return window['go']['main']['App']['CopyEntry'](arg1, arg2, arg3);
 }
@@ -100,6 +104,10 @@ export function DeleteRemoteBranch(arg1, arg2) {
 
 export function DeleteTag(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['DeleteTag'](arg1, arg2, arg3, arg4);
+}
+
+export function DetectInkscape() {
+  return window['go']['main']['App']['DetectInkscape']();
 }
 
 export function DiscardFiles(arg1, arg2) {
@@ -250,8 +258,16 @@ export function SaveAppState(arg1) {
   return window['go']['main']['App']['SaveAppState'](arg1);
 }
 
+export function SaveBase64FileDialog(arg1, arg2) {
+  return window['go']['main']['App']['SaveBase64FileDialog'](arg1, arg2);
+}
+
 export function SaveResolvedConflict(arg1, arg2, arg3) {
   return window['go']['main']['App']['SaveResolvedConflict'](arg1, arg2, arg3);
+}
+
+export function SaveTextFileDialog(arg1, arg2) {
+  return window['go']['main']['App']['SaveTextFileDialog'](arg1, arg2);
 }
 
 export function ScanWorkspaceRepos(arg1) {
