@@ -1,5 +1,5 @@
 import * as AppBindings from '../../wailsjs/go/main/App'
-import { EventsOn, OnFileDrop, OnFileDropOff } from '../../wailsjs/runtime/runtime'
+import { BrowserOpenURL, EventsOn, OnFileDrop, OnFileDropOff } from '../../wailsjs/runtime/runtime'
 
 export interface ShellOption {
   id: string
@@ -331,6 +331,36 @@ export interface TextFileContent {
   dataUrl?: string
 }
 
+export interface ImportPathCandidate {
+  label: string
+  insertText: string
+  relPath: string
+  isDir: boolean
+}
+
+export interface ExportedSymbol {
+  name: string
+  kind: string
+  detail: string
+  line: number
+  col: number
+}
+
+export interface SymbolLocation {
+  relPath: string
+  line: number
+  col: number
+  endCol: number
+  preview: string
+  kind: string
+}
+
+export interface SymbolSearchResult {
+  definitions: SymbolLocation[]
+  references: SymbolLocation[]
+  truncated: boolean
+}
+
 export interface SessionInfo {
   sessionId: string
   repoPath: string
@@ -507,6 +537,24 @@ export const copyEntry = (repoPath: string, srcRelPath: string, destDirRelPath: 
 export const moveEntry = (repoPath: string, srcRelPath: string, destDirRelPath: string): Promise<string> =>
   AppBindings.MoveEntry(repoPath, srcRelPath, destDirRelPath)
 
+export const resolveImportPath = (repoPath: string, fromRelPath: string, specifier: string): Promise<string> =>
+  AppBindings.ResolveImportPath(repoPath, fromRelPath, specifier)
+
+export const listImportPathCandidates = (
+  repoPath: string,
+  fromRelPath: string,
+  prefix: string
+): Promise<ImportPathCandidate[]> => AppBindings.ListImportPathCandidates(repoPath, fromRelPath, prefix)
+
+export const extractFileExports = (repoPath: string, relPath: string): Promise<ExportedSymbol[]> =>
+  AppBindings.ExtractFileExports(repoPath, relPath)
+
+export const searchCodeSymbols = (
+  repoPath: string,
+  symbol: string,
+  currentRelPath: string
+): Promise<SymbolSearchResult> => AppBindings.SearchCodeSymbols(repoPath, symbol, currentRelPath)
+
 export const importExternalPaths = (repoPath: string, destDirRelPath: string, absPaths: string[]): Promise<string[]> =>
   AppBindings.ImportExternalPaths(repoPath, destDirRelPath, absPaths)
 
@@ -549,8 +597,60 @@ export function onNativeFileDrop(handler: (x: number, y: number, paths: string[]
   }
 }
 
+export interface ProjectSearchMatch {
+  relPath: string
+  line: number
+  col: number
+  endCol: number
+  preview: string
+}
+
+export interface ProjectSearchResult {
+  matches: ProjectSearchMatch[]
+  fileCount: number
+  scannedFiles: number
+  truncated: boolean
+}
+
+export const searchProjectText = (
+  repoPath: string,
+  query: string,
+  caseSensitive = false,
+  useRegex = false,
+  fileGlob = '',
+  maxResults = 300
+): Promise<ProjectSearchResult> =>
+  AppBindings.SearchProjectText(repoPath, query, caseSensitive, useRegex, fileGlob, maxResults)
+
 export const createTerminal = (repoPath: string, shellId: string, cols: number, rows: number): Promise<SessionInfo> =>
   AppBindings.CreateTerminal(repoPath, shellId, cols, rows)
+
+export const createTerminalInDir = (
+  repoPath: string,
+  workDir: string,
+  title: string,
+  shellId: string,
+  cols: number,
+  rows: number
+): Promise<SessionInfo> => AppBindings.CreateTerminalInDir(repoPath, workDir, title, shellId, cols, rows)
+
+export function openExternalUrl(url: string): void {
+  try {
+    BrowserOpenURL(url)
+  } catch {
+    if (typeof window !== 'undefined') {
+      window.open(url, '_blank', 'noopener,noreferrer')
+    }
+  }
+}
+
+export function onShortcutEvent(eventName: string, handler: () => void): () => void {
+  try {
+    return EventsOn(eventName, handler)
+  } catch {
+    return () => {}
+  }
+}
 
 export const writeTerminal = (sessionId: string, data: string): Promise<void> =>
   AppBindings.WriteTerminal(sessionId, data)
@@ -584,6 +684,53 @@ export function onPushProgress(handler: (ev: PushProgressEvent) => void): () => 
 
 export function onCloneProgress(handler: (ev: CloneProgressEvent) => void): () => void {
   return EventsOn('git:clone-progress', handler)
+}
+
+export interface GitCommandLogEntry {
+  id: string
+  timestamp: number
+  repoPath: string
+  command: string
+  subcommand: string
+  category: 'action' | 'query' | string
+  exitCode: number
+  success: boolean
+  durationMs: number
+  stdout: string
+  stderr: string
+}
+
+export const getGitCommandLogs = (repoPath = ''): Promise<GitCommandLogEntry[]> =>
+  AppBindings.GetGitCommandLogs(repoPath)
+
+export const clearGitCommandLogs = (repoPath = ''): Promise<void> =>
+  AppBindings.ClearGitCommandLogs(repoPath)
+
+export function onGitCommandLog(handler: (entry: GitCommandLogEntry) => void): () => void {
+  try {
+    return EventsOn('git:command-log', handler)
+  } catch {
+    return () => {}
+  }
+}
+
+export interface OpenFileLocationRequest {
+  filePath: string
+  line: number
+  col: number
+}
+
+export const consumePendingOpenFile = (): Promise<OpenFileLocationRequest | null> =>
+  AppBindings.ConsumePendingOpenFile()
+
+export const getEditorCLIPath = (): Promise<string> => AppBindings.GetEditorCLIPath()
+
+export function onOpenFileLocation(handler: (req: OpenFileLocationRequest) => void): () => void {
+  try {
+    return EventsOn('app:open-file-location', handler)
+  } catch {
+    return () => {}
+  }
 }
 
 export const testAIConnection = (cfg: AIConfig): Promise<AITestResult> =>

@@ -42,6 +42,10 @@ export function CherryPick(arg1, arg2) {
   return window['go']['main']['App']['CherryPick'](arg1, arg2);
 }
 
+export function ClearGitCommandLogs(arg1) {
+  return window['go']['main']['App']['ClearGitCommandLogs'](arg1);
+}
+
 export function CloneRepository(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CloneRepository'](arg1, arg2, arg3, arg4);
 }
@@ -56,6 +60,10 @@ export function CloseTerminal(arg1) {
 
 export function Commit(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['Commit'](arg1, arg2, arg3, arg4);
+}
+
+export function ConsumePendingOpenFile() {
+  return window['go']['main']['App']['ConsumePendingOpenFile']();
 }
 
 export function ContinueOperation(arg1, arg2) {
@@ -90,6 +98,10 @@ export function CreateTerminal(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['CreateTerminal'](arg1, arg2, arg3, arg4);
 }
 
+export function CreateTerminalInDir(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['CreateTerminalInDir'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
 export function DeleteBranch(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeleteBranch'](arg1, arg2, arg3);
 }
@@ -114,6 +126,10 @@ export function DiscardFiles(arg1, arg2) {
   return window['go']['main']['App']['DiscardFiles'](arg1, arg2);
 }
 
+export function ExtractFileExports(arg1, arg2) {
+  return window['go']['main']['App']['ExtractFileExports'](arg1, arg2);
+}
+
 export function Fetch(arg1) {
   return window['go']['main']['App']['Fetch'](arg1);
 }
@@ -134,8 +150,16 @@ export function GetDiff(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['GetDiff'](arg1, arg2, arg3, arg4);
 }
 
+export function GetEditorCLIPath() {
+  return window['go']['main']['App']['GetEditorCLIPath']();
+}
+
 export function GetEnvironmentInfo() {
   return window['go']['main']['App']['GetEnvironmentInfo']();
+}
+
+export function GetGitCommandLogs(arg1) {
+  return window['go']['main']['App']['GetGitCommandLogs'](arg1);
 }
 
 export function GetRepoSnapshot(arg1, arg2) {
@@ -152,6 +176,10 @@ export function ImportExternalPaths(arg1, arg2, arg3) {
 
 export function ListDirectory(arg1, arg2, arg3) {
   return window['go']['main']['App']['ListDirectory'](arg1, arg2, arg3);
+}
+
+export function ListImportPathCandidates(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ListImportPathCandidates'](arg1, arg2, arg3);
 }
 
 export function ListRunningRepos() {
@@ -246,6 +274,10 @@ export function ResolveConflictWithSide(arg1, arg2, arg3) {
   return window['go']['main']['App']['ResolveConflictWithSide'](arg1, arg2, arg3);
 }
 
+export function ResolveImportPath(arg1, arg2, arg3) {
+  return window['go']['main']['App']['ResolveImportPath'](arg1, arg2, arg3);
+}
+
 export function RevealInFileManager(arg1, arg2) {
   return window['go']['main']['App']['RevealInFileManager'](arg1, arg2);
 }
@@ -272,6 +304,18 @@ export function SaveTextFileDialog(arg1, arg2) {
 
 export function ScanWorkspaceRepos(arg1) {
   return window['go']['main']['App']['ScanWorkspaceRepos'](arg1);
+}
+
+export function SearchCodeSymbols(arg1, arg2, arg3) {
+  return window['go']['main']['App']['SearchCodeSymbols'](arg1, arg2, arg3);
+}
+
+export function SearchProjectText(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['SearchProjectText'](arg1, arg2, arg3, arg4, arg5, arg6);
+}
+
+export function SetInitialOpenFile(arg1) {
+  return window['go']['main']['App']['SetInitialOpenFile'](arg1);
 }
 
 export function StageFiles(arg1, arg2) {

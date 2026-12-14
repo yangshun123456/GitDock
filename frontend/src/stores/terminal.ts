@@ -158,6 +158,16 @@ export const useTerminalStore = defineStore('terminal', {
       if (sid) {
         await this.writeInput(sid, command.endsWith('\n') ? command : `${command}\n`)
       }
+    },
+
+    async runScriptInDir(repoPath: string, workDir: string, title: string, command: string) {
+      if (!repoPath || !command) return
+      const ws = useWorkspaceStore()
+      ws.setActiveView('terminal')
+      const info = await api.createTerminalInDir(repoPath, workDir, title, '', 100, 28)
+      this.sessions.push({ ...info, exited: false })
+      this.activeByRepo[repoPath] = info.sessionId
+      await this.writeInput(info.sessionId, command.endsWith('\n') ? command : `${command}\n`)
     }
   }
 })

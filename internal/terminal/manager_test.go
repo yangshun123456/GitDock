@@ -114,3 +114,55 @@ func TestManager_MultiRepoIsolationAndCloseAll(t *testing.T) {
 		t.Fatalf("expected session B closed after CloseAll")
 	}
 }
+
+func TestManager_CreateInDirCustomTitle(t *testing.T) {
+	repoDir := t.TempDir()
+	subDir := filepath.Join(repoDir, "apps", "web")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu     sync.Mutex
+		output strings.Builder
+	)
+	mgr := NewManager(func(ev OutputEvent) {
+		mu.Lock()
+		output.WriteString(ev.Data)
+		mu.Unlock()
+	}, func(ExitEvent) {})
+	defer mgr.CloseAll()
+
+	sess, err := mgr.CreateInDir(repoDir, "apps/web", "dev", "", 80, 24)
+	if err != nil {
+		t.Fatalf("CreateInDir failed: %v", err)
+	}
+	if sess.RepoPath != repoDir {
+		t.Fatalf("expected RepoPath=%s, got %s", repoDir, sess.RepoPath)
+	}
+	if sess.Title != "dev" {
+		t.Fatalf("expected Title=dev, got %s", sess.Title)
+	}
+
+	if err := mgr.Write(sess.SessionID, "pwd\n"); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	found := false
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		if strings.Contains(output.String(), "apps/web") {
+			found = true
+			mu.Unlock()
+			break
+		}
+		mu.Unlock()
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !found {
+		mu.Lock()
+		t.Fatalf("expected pwd to contain apps/web, got:\n%s", output.String())
+		mu.Unlock()
+	}
+}

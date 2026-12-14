@@ -3,6 +3,7 @@
 import {git} from '../models';
 import {state} from '../models';
 import {ai} from '../models';
+import {ipc} from '../models';
 import {terminal} from '../models';
 import {fs} from '../models';
 import {main} from '../models';
@@ -27,6 +28,8 @@ export function CheckoutRemoteBranch(arg1:string,arg2:string):Promise<git.OpResu
 
 export function CherryPick(arg1:string,arg2:string):Promise<git.OpResult>;
 
+export function ClearGitCommandLogs(arg1:string):Promise<void>;
+
 export function CloneRepository(arg1:string,arg2:string,arg3:string,arg4:string):Promise<git.CloneResult>;
 
 export function CloseRepoTerminals(arg1:string):Promise<void>;
@@ -34,6 +37,8 @@ export function CloseRepoTerminals(arg1:string):Promise<void>;
 export function CloseTerminal(arg1:string):Promise<void>;
 
 export function Commit(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<git.OpResult>;
+
+export function ConsumePendingOpenFile():Promise<ipc.OpenFileRequest>;
 
 export function ContinueOperation(arg1:string,arg2:string):Promise<git.OpResult>;
 
@@ -51,6 +56,8 @@ export function CreateTag(arg1:string,arg2:string,arg3:string,arg4:string):Promi
 
 export function CreateTerminal(arg1:string,arg2:string,arg3:number,arg4:number):Promise<terminal.SessionInfo>;
 
+export function CreateTerminalInDir(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number):Promise<terminal.SessionInfo>;
+
 export function DeleteBranch(arg1:string,arg2:string,arg3:boolean):Promise<git.OpResult>;
 
 export function DeleteEntry(arg1:string,arg2:string):Promise<void>;
@@ -63,6 +70,8 @@ export function DetectInkscape():Promise<fs.InkscapeInfo>;
 
 export function DiscardFiles(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 
+export function ExtractFileExports(arg1:string,arg2:string):Promise<Array<fs.ExportedSymbol>>;
+
 export function Fetch(arg1:string):Promise<git.OpResult>;
 
 export function GetCommitFiles(arg1:string,arg2:string):Promise<Array<git.ChangedFile>>;
@@ -73,7 +82,11 @@ export function GetConflictDetail(arg1:string,arg2:string):Promise<git.ConflictF
 
 export function GetDiff(arg1:string,arg2:string,arg3:string,arg4:string):Promise<git.FileDiffResult>;
 
+export function GetEditorCLIPath():Promise<string>;
+
 export function GetEnvironmentInfo():Promise<main.EnvInfo>;
+
+export function GetGitCommandLogs(arg1:string):Promise<Array<git.CommandLogEntry>>;
 
 export function GetRepoSnapshot(arg1:string,arg2:git.GraphFilter):Promise<git.RepoSnapshot>;
 
@@ -82,6 +95,8 @@ export function GetStashFiles(arg1:string,arg2:string):Promise<Array<git.Changed
 export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;
+
+export function ListImportPathCandidates(arg1:string,arg2:string,arg3:string):Promise<Array<fs.ImportPathCandidate>>;
 
 export function ListRunningRepos():Promise<Array<string>>;
 
@@ -129,6 +144,8 @@ export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void
 
 export function ResolveConflictWithSide(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
 
+export function ResolveImportPath(arg1:string,arg2:string,arg3:string):Promise<string>;
+
 export function RevealInFileManager(arg1:string,arg2:string):Promise<void>;
 
 export function RevertCommit(arg1:string,arg2:string):Promise<git.OpResult>;
@@ -142,6 +159,12 @@ export function SaveResolvedConflict(arg1:string,arg2:string,arg3:string):Promis
 export function SaveTextFileDialog(arg1:string,arg2:string):Promise<string>;
 
 export function ScanWorkspaceRepos(arg1:string):Promise<Array<git.RepoBrief>>;
+
+export function SearchCodeSymbols(arg1:string,arg2:string,arg3:string):Promise<fs.SymbolSearchResult>;
+
+export function SearchProjectText(arg1:string,arg2:string,arg3:boolean,arg4:boolean,arg5:string,arg6:number):Promise<fs.ProjectSearchResult>;
+
+export function SetInitialOpenFile(arg1:ipc.OpenFileRequest):Promise<void>;
 
 export function StageFiles(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 

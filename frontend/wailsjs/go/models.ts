@@ -210,6 +210,26 @@ export namespace ai {
 
 export namespace fs {
 	
+	export class ExportedSymbol {
+	    name: string;
+	    kind: string;
+	    detail: string;
+	    line: number;
+	    col: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ExportedSymbol(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.name = source["name"];
+	        this.kind = source["kind"];
+	        this.detail = source["detail"];
+	        this.line = source["line"];
+	        this.col = source["col"];
+	    }
+	}
 	export class FileEntry {
 	    name: string;
 	    relPath: string;
@@ -228,6 +248,24 @@ export namespace fs {
 	        this.size = source["size"];
 	    }
 	}
+	export class ImportPathCandidate {
+	    label: string;
+	    insertText: string;
+	    relPath: string;
+	    isDir: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ImportPathCandidate(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.label = source["label"];
+	        this.insertText = source["insertText"];
+	        this.relPath = source["relPath"];
+	        this.isDir = source["isDir"];
+	    }
+	}
 	export class InkscapeInfo {
 	    available: boolean;
 	    path: string;
@@ -243,6 +281,118 @@ export namespace fs {
 	        this.path = source["path"];
 	        this.version = source["version"];
 	    }
+	}
+	export class ProjectSearchMatch {
+	    relPath: string;
+	    line: number;
+	    col: number;
+	    endCol: number;
+	    preview: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProjectSearchMatch(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.relPath = source["relPath"];
+	        this.line = source["line"];
+	        this.col = source["col"];
+	        this.endCol = source["endCol"];
+	        this.preview = source["preview"];
+	    }
+	}
+	export class ProjectSearchResult {
+	    matches: ProjectSearchMatch[];
+	    fileCount: number;
+	    scannedFiles: number;
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProjectSearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.matches = this.convertValues(source["matches"], ProjectSearchMatch);
+	        this.fileCount = source["fileCount"];
+	        this.scannedFiles = source["scannedFiles"];
+	        this.truncated = source["truncated"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class SymbolLocation {
+	    relPath: string;
+	    line: number;
+	    col: number;
+	    endCol: number;
+	    preview: string;
+	    kind: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SymbolLocation(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.relPath = source["relPath"];
+	        this.line = source["line"];
+	        this.col = source["col"];
+	        this.endCol = source["endCol"];
+	        this.preview = source["preview"];
+	        this.kind = source["kind"];
+	    }
+	}
+	export class SymbolSearchResult {
+	    definitions: SymbolLocation[];
+	    references: SymbolLocation[];
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new SymbolSearchResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.definitions = this.convertValues(source["definitions"], SymbolLocation);
+	        this.references = this.convertValues(source["references"], SymbolLocation);
+	        this.truncated = source["truncated"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class TextFileContent {
 	    relPath: string;
@@ -343,6 +493,38 @@ export namespace git {
 	        this.code = source["code"];
 	        this.message = source["message"];
 	        this.repoPath = source["repoPath"];
+	        this.stdout = source["stdout"];
+	        this.stderr = source["stderr"];
+	    }
+	}
+	export class CommandLogEntry {
+	    id: string;
+	    timestamp: number;
+	    repoPath: string;
+	    command: string;
+	    subcommand: string;
+	    category: string;
+	    exitCode: number;
+	    success: boolean;
+	    durationMs: number;
+	    stdout: string;
+	    stderr: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CommandLogEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.timestamp = source["timestamp"];
+	        this.repoPath = source["repoPath"];
+	        this.command = source["command"];
+	        this.subcommand = source["subcommand"];
+	        this.category = source["category"];
+	        this.exitCode = source["exitCode"];
+	        this.success = source["success"];
+	        this.durationMs = source["durationMs"];
 	        this.stdout = source["stdout"];
 	        this.stderr = source["stderr"];
 	    }
@@ -843,6 +1025,27 @@ export namespace git {
 		}
 	}
 	
+
+}
+
+export namespace ipc {
+	
+	export class OpenFileRequest {
+	    filePath: string;
+	    line: number;
+	    col: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new OpenFileRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.filePath = source["filePath"];
+	        this.line = source["line"];
+	        this.col = source["col"];
+	    }
+	}
 
 }
 

@@ -61,11 +61,27 @@ func startPlatformPTY(repoPath string, shell ShellOption, cols, rows int) (ptySe
 		cmdLine = fmt.Sprintf("\"%s\" --login -i", shell.Path)
 	}
 
+	exePath := ""
+	if p, err := os.Executable(); err == nil && p != "" && !strings.HasSuffix(strings.ToLower(p), ".test.exe") {
+		exePath = p
+	}
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, kv := range os.Environ() {
+		upper := strings.ToUpper(kv)
+		if exePath != "" && (strings.HasPrefix(upper, "CODE_EDITOR=") || strings.HasPrefix(upper, "LAUNCH_EDITOR=")) {
+			continue
+		}
+		env = append(env, kv)
+	}
+	if exePath != "" {
+		env = append(env, "CODE_EDITOR="+exePath, "LAUNCH_EDITOR="+exePath)
+	}
+
 	cpty, err := conpty.Start(
 		cmdLine,
 		conpty.ConPtyWorkDir(repoPath),
 		conpty.ConPtyDimensions(cols, rows),
-		conpty.ConPtyEnv(os.Environ()),
+		conpty.ConPtyEnv(env),
 	)
 	if err != nil {
 		return nil, err

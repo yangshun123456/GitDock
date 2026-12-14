@@ -53,14 +53,25 @@ func startPlatformPTY(repoPath string, shell ShellOption, cols, rows int) (ptySe
 	cmd := exec.Command(shell.Path, "-l")
 	cmd.Dir = repoPath
 
-	env := make([]string, 0, len(os.Environ())+3)
+	exePath := ""
+	if p, err := os.Executable(); err == nil && p != "" && !strings.HasSuffix(p, ".test") {
+		exePath = p
+	}
+
+	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "TERM=") || strings.HasPrefix(kv, "COLORTERM=") {
+			continue
+		}
+		if exePath != "" && (strings.HasPrefix(kv, "CODE_EDITOR=") || strings.HasPrefix(kv, "LAUNCH_EDITOR=")) {
 			continue
 		}
 		env = append(env, kv)
 	}
 	env = append(env, "TERM=xterm-256color", "COLORTERM=truecolor")
+	if exePath != "" {
+		env = append(env, "CODE_EDITOR="+exePath, "LAUNCH_EDITOR="+exePath)
+	}
 	cmd.Env = env
 
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{

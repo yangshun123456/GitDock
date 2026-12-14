@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/base64"
 	"os"
+	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 
 	"gitdock/internal/ai"
 	"gitdock/internal/fs"
 	"gitdock/internal/git"
+	"gitdock/internal/ipc"
 	"gitdock/internal/state"
 	"gitdock/internal/terminal"
 
@@ -28,9 +31,12 @@ type EnvInfo struct {
 
 // App exposes Go backend operations to the Wails frontend.
 type App struct {
-	ctx     context.Context
-	store   *state.Store
-	termMgr *terminal.Manager
+	ctx         context.Context
+	store       *state.Store
+	termMgr     *terminal.Manager
+	ipcSrv      *ipc.Server
+	pendingMu   sync.Mutex
+	pendingOpen *ipc.OpenFileRequest
 }
 
 // NewApp constructs the root Wails application controller.
@@ -54,14 +60,88 @@ func NewApp() *App {
 			}
 		},
 	)
+	git.SetCommandLogListener(func(entry git.CommandLogEntry) {
+		if a.ctx != nil {
+			wailsruntime.EventsEmit(a.ctx, "git:command-log", entry)
+		}
+	})
 	return a
+}
+
+func (a *App) SetInitialOpenFile(req ipc.OpenFileRequest) {
+	a.pendingMu.Lock()
+	cp := req
+	a.pendingOpen = &cp
+	a.pendingMu.Unlock()
+}
+
+func (a *App) ConsumePendingOpenFile() *ipc.OpenFileRequest {
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	res := a.pendingOpen
+	a.pendingOpen = nil
+	return res
+}
+
+func (a *App) GetEditorCLIPath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return exe
+}
+
+func findMacAppBundlePath() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	cur := exe
+	for {
+		if strings.HasSuffix(cur, ".app") {
+			return cur
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return ""
+		}
+		cur = parent
+	}
+}
+
+func (a *App) activateMainWindow() {
+	if a.ctx == nil {
+		return
+	}
+	wailsruntime.WindowUnminimise(a.ctx)
+	wailsruntime.WindowShow(a.ctx)
+	if goruntime.GOOS == "darwin" {
+		if bundle := findMacAppBundlePath(); bundle != "" {
+			_ = exec.Command("open", "-a", bundle).Start()
+		}
+	}
+}
+
+func (a *App) handleExternalOpenFile(req ipc.OpenFileRequest) {
+	a.SetInitialOpenFile(req)
+	a.activateMainWindow()
+	if a.ctx != nil {
+		wailsruntime.EventsEmit(a.ctx, "app:open-file-location", req)
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if srv, err := ipc.StartServer(a.handleExternalOpenFile); err == nil {
+		a.ipcSrv = srv
+	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.ipcSrv != nil {
+		a.ipcSrv.Close()
+		a.ipcSrv = nil
+	}
 	if a.termMgr != nil {
 		a.termMgr.CloseAll()
 	}
@@ -328,6 +408,14 @@ func (a *App) RevertCommit(repoPath, hash string) git.OpResult {
 	return git.RevertCommit(a.ctx, repoPath, hash)
 }
 
+func (a *App) GetGitCommandLogs(repoPath string) []git.CommandLogEntry {
+	return git.GetCommandLogs(repoPath)
+}
+
+func (a *App) ClearGitCommandLogs(repoPath string) {
+	git.ClearCommandLogs(repoPath)
+}
+
 // =========================================================================
 // Lightweight Safe Filesystem
 // =========================================================================
@@ -366,6 +454,26 @@ func (a *App) CopyEntry(repoPath, srcRelPath, destDirRelPath string) (string, er
 
 func (a *App) MoveEntry(repoPath, srcRelPath, destDirRelPath string) (string, error) {
 	return fs.MoveEntry(repoPath, srcRelPath, destDirRelPath)
+}
+
+func (a *App) ResolveImportPath(repoPath, fromRelPath, specifier string) (string, error) {
+	return fs.ResolveImportPath(repoPath, fromRelPath, specifier)
+}
+
+func (a *App) ListImportPathCandidates(repoPath, fromRelPath, prefix string) ([]fs.ImportPathCandidate, error) {
+	return fs.ListImportPathCandidates(repoPath, fromRelPath, prefix)
+}
+
+func (a *App) ExtractFileExports(repoPath, relPath string) ([]fs.ExportedSymbol, error) {
+	return fs.ExtractFileExports(repoPath, relPath)
+}
+
+func (a *App) SearchCodeSymbols(repoPath, symbol, currentRelPath string) (fs.SymbolSearchResult, error) {
+	return fs.SearchCodeSymbols(repoPath, symbol, currentRelPath)
+}
+
+func (a *App) SearchProjectText(repoPath, query string, caseSensitive, useRegex bool, fileGlob string, maxResults int) (fs.ProjectSearchResult, error) {
+	return fs.SearchProjectText(repoPath, query, caseSensitive, useRegex, fileGlob, maxResults)
 }
 
 func (a *App) ImportExternalPaths(repoPath, destDirRelPath string, absPaths []string) ([]string, error) {
@@ -449,6 +557,10 @@ func (a *App) SaveBase64FileDialog(defaultFilename, base64Data string) (string, 
 
 func (a *App) CreateTerminal(repoPath, shellID string, cols, rows int) (terminal.SessionInfo, error) {
 	return a.termMgr.Create(repoPath, shellID, cols, rows)
+}
+
+func (a *App) CreateTerminalInDir(repoPath, workDir, title, shellID string, cols, rows int) (terminal.SessionInfo, error) {
+	return a.termMgr.CreateInDir(repoPath, workDir, title, shellID, cols, rows)
 }
 
 func (a *App) WriteTerminal(sessionID, data string) error {

@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { useWorkspaceStore } from './workspace'
 import * as api from '../api/wails'
 import type { RepoSnapshot } from '../api/wails'
+import { isCopyRelPathShortcut, isProjectSearchShortcut } from '../utils/platform'
 
 vi.mock('../api/wails', () => ({
   getEnvironmentInfo: vi.fn(),
@@ -32,7 +33,9 @@ vi.mock('../api/wails', () => ({
   pushRepo: vi.fn(),
   stashPush: vi.fn(),
   stashPop: vi.fn(),
-  cherryPick: vi.fn()
+  cherryPick: vi.fn(),
+  getGitCommandLogs: vi.fn(),
+  clearGitCommandLogs: vi.fn()
 }))
 
 function makeSnapshot(repoPath: string, name: string): RepoSnapshot {
@@ -362,5 +365,310 @@ describe('useWorkspaceStore', () => {
     // Deleting project folder removes project tab while preserving external preview tab
     store.handleDeletedTreePath('guides')
     expect(store.activeTab?.openCodeFiles).toEqual(['__ext__::/tmp/outside/spec.md'])
+  })
+
+  it('tracks code jump targets and back/forward navigation history per repo', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+    await store.openCodeTab('holdem.js')
+
+    expect(store.canNavigateCodeBack).toBe(false)
+    expect(store.canNavigateCodeForward).toBe(false)
+
+    await store.openCodeTabAt('holdem-core.js', 12, 17, 25, { filePath: 'holdem.js', line: 4, col: 10 })
+    expect(store.activeTab?.activeCodeFile).toBe('holdem-core.js')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({
+      filePath: 'holdem-core.js',
+      line: 12,
+      col: 17,
+      endCol: 25
+    })
+    expect(store.canNavigateCodeBack).toBe(true)
+    expect(store.canNavigateCodeForward).toBe(false)
+
+    const token = store.activeTab!.pendingCodeJump!.token
+    store.clearPendingCodeJump(token + 1)
+    expect(store.activeTab?.pendingCodeJump).not.toBeNull()
+    store.clearPendingCodeJump(token)
+    expect(store.activeTab?.pendingCodeJump).toBeNull()
+
+    await store.navigateCodeBack({ filePath: 'holdem-core.js', line: 12, col: 17 })
+    expect(store.activeTab?.activeCodeFile).toBe('holdem.js')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({ filePath: 'holdem.js', line: 4, col: 10 })
+    expect(store.canNavigateCodeBack).toBe(false)
+    expect(store.canNavigateCodeForward).toBe(true)
+
+    await store.navigateCodeForward({ filePath: 'holdem.js', line: 4, col: 10 })
+    expect(store.activeTab?.activeCodeFile).toBe('holdem-core.js')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({ filePath: 'holdem-core.js', line: 12, col: 17 })
+    expect(store.canNavigateCodeBack).toBe(true)
+    expect(store.canNavigateCodeForward).toBe(false)
+  })
+
+  it('bumps fileTreeRevision and syncs clean open code files after pulling code via runGitOp', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+    await store.openCodeTab('package.json')
+    await store.openCodeTab('src/dirty.ts')
+    await store.openCodeTab('src/removed.ts')
+    store.updateDirtyBuffer('src/dirty.ts', 'local unsaved edits')
+
+    const prevRev = store.fileTreeRevision
+    vi.mocked(api.pullRepo).mockResolvedValueOnce({
+      success: true,
+      code: '',
+      message: '已拉取最新代码',
+      stdout: '',
+      stderr: ''
+    })
+    vi.mocked(api.readTextFile).mockImplementation(async (_repo, relPath) => {
+      if (relPath === 'package.json') {
+        return { relPath, content: '{"version":"2.0.0"}', size: 19, tooLarge: false, isBinary: false }
+      }
+      if (relPath === 'src/removed.ts') {
+        throw new Error('no such file or directory')
+      }
+      return { relPath, content: `// content of ${relPath}`, size: 20, tooLarge: false, isBinary: false }
+    })
+
+    await store.runGitOp((r) => api.pullRepo(r, 'default'))
+
+    expect(store.fileTreeRevision).toBeGreaterThan(prevRev)
+    expect(store.activeTab?.loadedFiles['package.json']?.content).toBe('{"version":"2.0.0"}')
+    expect(store.activeTab?.dirtyFiles['src/dirty.ts']).toBe('local unsaved edits')
+    expect(store.activeTab?.openCodeFiles).toEqual(['package.json', 'src/dirty.ts'])
+    expect(store.notice?.type).toBe('success')
+  })
+
+  it('bumps fileTreeRevision on conflicted pull, explicit file sync refresh, and returning from terminal to code view', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+    await store.openCodeTab('package.json')
+
+    const revBeforeConflict = store.fileTreeRevision
+    const conflictSnap = makeSnapshot('/repos/alpha', 'alpha')
+    conflictSnap.state = { mode: 'merging', conflictFiles: ['package.json'], pendingMessage: 'Pull conflict' }
+    vi.mocked(api.getRepoSnapshot).mockResolvedValueOnce(conflictSnap)
+    vi.mocked(api.pullRepo).mockResolvedValueOnce({
+      success: false,
+      code: 'conflict',
+      message: '拉取产生冲突',
+      stdout: '',
+      stderr: ''
+    })
+
+    await store.runGitOp((r) => api.pullRepo(r, 'default'))
+    expect(store.fileTreeRevision).toBeGreaterThan(revBeforeConflict)
+
+    const revBeforeSilent = store.fileTreeRevision
+    await store.refreshRepo('/repos/alpha', true)
+    expect(store.fileTreeRevision).toBe(revBeforeSilent)
+
+    const revBeforeSyncRefresh = store.fileTreeRevision
+    await store.refreshRepo('/repos/alpha', false, { syncFiles: true })
+    expect(store.fileTreeRevision).toBeGreaterThan(revBeforeSyncRefresh)
+
+    // Returning from terminal view back to code view should also refresh file tree
+    store.setActiveView('code')
+    store.toggleTerminalView()
+    const revBeforeLeaveTerminal = store.fileTreeRevision
+    store.toggleTerminalView()
+    expect(store.activeTab?.activeView).toBe('code')
+    expect(store.fileTreeRevision).toBeGreaterThan(revBeforeLeaveTerminal)
+  })
+
+  it('resolves relative path for copy shortcut across tree folders, code tabs, and git diff view', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+    expect(store.resolveCopyRelativePath()).toBeNull()
+
+    await store.openCodeTab('agent-gateway-front/package.json')
+    expect(store.resolveCopyRelativePath()).toBe('agent-gateway-front/package.json')
+
+    // Selecting a folder in the file tree prioritizes that folder's relative path
+    store.selectTreePath('agent-gateway-front/apps/mobile/inpatient-clinic')
+    expect(store.resolveCopyRelativePath()).toBe('agent-gateway-front/apps/mobile/inpatient-clinic')
+
+    // Focusing back on editor restores active code file path
+    store.markEditorPathFocus()
+    expect(store.resolveCopyRelativePath()).toBe('agent-gateway-front/package.json')
+
+    // In Git diff view, prefers opened diff file
+    await store.openDiffView('src/index.ts', 'unstaged')
+    expect(store.resolveCopyRelativePath()).toBe('src/index.ts')
+
+    // Platform shortcut matchers handle Mac Option+C dead-key (key='ç', code='KeyC') and Cmd+H
+    expect(
+      isCopyRelPathShortcut(
+        { ctrlKey: true, altKey: true, metaKey: true, shiftKey: false, code: 'KeyC', key: 'ç' } as KeyboardEvent,
+        'darwin'
+      )
+    ).toBe(true)
+    expect(
+      isCopyRelPathShortcut(
+        { ctrlKey: false, altKey: false, metaKey: true, shiftKey: false, code: 'KeyC', key: 'c' } as KeyboardEvent,
+        'darwin'
+      )
+    ).toBe(false)
+    expect(
+      isProjectSearchShortcut(
+        { ctrlKey: false, altKey: false, metaKey: true, shiftKey: false, code: 'KeyH', key: 'h' } as KeyboardEvent,
+        'darwin'
+      )
+    ).toBe(true)
+    expect(
+      isProjectSearchShortcut(
+        { ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, code: 'KeyH', key: 'h' } as KeyboardEvent,
+        'darwin'
+      )
+    ).toBe(true)
+    expect(
+      isProjectSearchShortcut(
+        { ctrlKey: true, altKey: false, metaKey: false, shiftKey: false, code: 'KeyH', key: 'h' } as KeyboardEvent,
+        'windows'
+      )
+    ).toBe(true)
+  })
+
+  it('locates active project file in the file tree and auto-enables hidden files when needed', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+
+    // Dotfiles like .env.local are shown by default
+    expect(store.activeTab?.showHiddenFiles).toBe(true)
+
+    // No open file -> returns false cleanly
+    expect(store.locateFileInTree()).toBe(false)
+
+    // External preview file cannot be located inside project tree
+    vi.mocked(api.readExternalFile).mockResolvedValueOnce({
+      relPath: '/tmp/ext.txt',
+      content: 'hi',
+      size: 2,
+      tooLarge: false,
+      isBinary: false
+    })
+    await store.openExternalFile('/tmp/ext.txt')
+    expect(store.locateFileInTree()).toBe(false)
+
+    // Nested hidden project file opens sidebar, switches to files tab, enables showHiddenFiles, and emits pendingTreeLocate
+    await store.openCodeTab('.github/workflows/ci.yml')
+    store.leftCollapsed = true
+    store.leftTab = 'git'
+    store.activeTab!.showHiddenFiles = false
+
+    expect(store.locateFileInTree()).toBe(true)
+    expect(store.leftCollapsed).toBe(false)
+    expect(store.leftTab).toBe('files')
+    expect(store.activeTab?.showHiddenFiles).toBe(true)
+    expect(store.activeTab?.selectedTreePath).toBe('.github/workflows/ci.yml')
+    expect(store.pendingTreeLocate).toMatchObject({
+      repoPath: '/repos/alpha',
+      relPath: '.github/workflows/ci.yml'
+    })
+
+    const token = store.pendingTreeLocate!.token
+    store.clearPendingTreeLocate(token)
+    expect(store.pendingTreeLocate).toBeNull()
+  })
+
+  it('tracks live git command logs, dedupes entries, exposes latest action summary, and clears by repo', async () => {
+    vi.mocked(api.clearGitCommandLogs).mockResolvedValue(undefined)
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+
+    store.appendGitLog({
+      id: 'git-1',
+      timestamp: 1700000001000,
+      repoPath: '/repos/alpha',
+      command: 'git status --porcelain=v2',
+      subcommand: 'status',
+      category: 'query',
+      exitCode: 0,
+      success: true,
+      durationMs: 12,
+      stdout: '',
+      stderr: ''
+    })
+    store.appendGitLog({
+      id: 'git-2',
+      timestamp: 1700000002000,
+      repoPath: '/repos/alpha',
+      command: 'git pull --rebase',
+      subcommand: 'pull',
+      category: 'action',
+      exitCode: 0,
+      success: true,
+      durationMs: 320,
+      stdout: 'Already up to date.',
+      stderr: ''
+    })
+    // Duplicate ID should not duplicate entry
+    store.appendGitLog({
+      id: 'git-2',
+      timestamp: 1700000002000,
+      repoPath: '/repos/alpha',
+      command: 'git pull --rebase',
+      subcommand: 'pull',
+      category: 'action',
+      exitCode: 0,
+      success: true,
+      durationMs: 320,
+      stdout: 'Already up to date.',
+      stderr: ''
+    })
+    store.appendGitLog({
+      id: 'git-3',
+      timestamp: 1700000003000,
+      repoPath: '/repos/beta',
+      command: 'git push origin main',
+      subcommand: 'push',
+      category: 'action',
+      exitCode: 1,
+      success: false,
+      durationMs: 510,
+      stdout: '',
+      stderr: 'rejected'
+    })
+
+    expect(store.gitLogs).toHaveLength(3)
+    expect(store.activeActionGitLogCount).toBe(1)
+    expect(store.latestActionGitLog?.command).toBe('git pull --rebase')
+
+    store.toggleGitLog()
+    expect(store.gitLogOpen).toBe(true)
+
+    await store.clearGitLogs('/repos/alpha')
+    expect(api.clearGitCommandLogs).toHaveBeenCalledWith('/repos/alpha')
+    expect(store.gitLogs.map((l) => l.id)).toEqual(['git-3'])
+  })
+
+  it('jumps to exact file/line/col from external inspector across open repos or auto-opens repo', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+    await store.openRepo('/repos/beta')
+    expect(store.activeRepoPath).toBe('/repos/beta')
+
+    // Jump into a file belonging to already-open background repo /repos/alpha
+    await store.openExternalLocation('/repos/alpha/src/views/Home.vue', 42, 9)
+    expect(store.activeRepoPath).toBe('/repos/alpha')
+    expect(store.activeTab?.activeView).toBe('code')
+    expect(store.activeTab?.activeCodeFile).toBe('src/views/Home.vue')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({
+      filePath: 'src/views/Home.vue',
+      line: 42,
+      col: 9
+    })
+
+    // Jump into a file inside a new git repo not yet opened -> validates root and opens repo
+    vi.mocked(api.validateRepoRoot).mockResolvedValueOnce('/repos/gamma')
+    await store.openExternalLocation('/repos/gamma/apps/web/App.vue', 15, 3)
+    expect(store.activeRepoPath).toBe('/repos/gamma')
+    expect(store.activeTab?.activeCodeFile).toBe('apps/web/App.vue')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({
+      filePath: 'apps/web/App.vue',
+      line: 15,
+      col: 3
+    })
   })
 })

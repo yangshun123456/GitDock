@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import * as api from '../api/wails'
 import type { BranchInfo, FileEntry, StashEntry } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
+import { isExternalFileKey } from '../utils/externalFile'
 import { getFileIconSpec } from '../utils/fileIcons'
 import ChevronIcon from './ChevronIcon.vue'
 import CloudIcon from './CloudIcon.vue'
@@ -32,6 +33,23 @@ const tab = computed(() => ws.activeTab)
 
 const filterText = ref('')
 const rootExpanded = ref(true)
+const treeScrollRef = ref<HTMLElement | null>(null)
+const locatedFlashPath = ref<string | null>(null)
+let locateFlashTimer: ReturnType<typeof setTimeout> | null = null
+
+const canLocateActiveFile = computed(() => {
+  const t = tab.value
+  if (!t) return false
+  const fp =
+    t.activeView === 'code'
+      ? t.activeCodeFile
+      : t.activeView === 'git'
+        ? t.openedFile
+        : t.activeView === 'conflict'
+          ? t.activeConflictFile
+          : t.activeCodeFile || t.openedFile
+  return Boolean(fp && !isExternalFileKey(fp))
+})
 const openSections = reactive({
   local: true,
   remote: true,
@@ -42,28 +60,61 @@ const openSections = reactive({
 // Lazy file tree cache keyed by `${repoPath}::${showHidden}::${relDir}`
 const dirCache = reactive<Record<string, FileEntry[]>>({})
 const expandedDirs = reactive<Record<string, boolean>>({})
+let fileTreeRefreshSeq = 0
 
-async function loadDir(relDir: string) {
+async function loadDir(relDir: string, repoPathOverride?: string, showHiddenOverride?: boolean, expectedSeq?: number) {
   const t = tab.value
-  if (!t) return
-  const key = `${t.repoPath}::${t.showHiddenFiles ? '1' : '0'}::${relDir}`
+  const repoPath = repoPathOverride ?? t?.repoPath
+  const showHidden = showHiddenOverride ?? t?.showHiddenFiles
+  if (!repoPath || showHidden === undefined) return
+  const key = `${repoPath}::${showHidden ? '1' : '0'}::${relDir}`
   try {
-    dirCache[key] = await api.listDirectory(t.repoPath, relDir, t.showHiddenFiles)
+    const entries = await api.listDirectory(repoPath, relDir, showHidden)
+    if (expectedSeq !== undefined && expectedSeq !== fileTreeRefreshSeq) return
+    dirCache[key] = entries
   } catch {
-    dirCache[key] = []
+    if (expectedSeq !== undefined && expectedSeq !== fileTreeRefreshSeq) return
+    if (relDir === '') {
+      dirCache[key] = []
+    } else {
+      delete dirCache[key]
+      delete expandedDirs[`${repoPath}::${relDir}`]
+    }
   }
 }
 
 async function refreshFileTree() {
   const t = tab.value
   if (!t) return
-  await loadDir('')
+  const seq = ++fileTreeRefreshSeq
+  const repoPath = t.repoPath
+  const showHidden = t.showHiddenFiles
+  const expandPrefix = `${repoPath}::`
+  const expandedRelDirs: string[] = []
+  const expandedSet = new Set<string>([''])
   for (const key of Object.keys(expandedDirs)) {
-    if (key.startsWith(`${t.repoPath}::`) && expandedDirs[key]) {
-      const rel = key.slice(`${t.repoPath}::`.length)
-      await loadDir(rel)
+    if (key.startsWith(expandPrefix) && expandedDirs[key]) {
+      const rel = key.slice(expandPrefix.length)
+      expandedRelDirs.push(rel)
+      expandedSet.add(rel)
     }
   }
+  const activeCachePrefix = `${repoPath}::${showHidden ? '1' : '0'}::`
+  for (const key of Object.keys(dirCache)) {
+    if (!key.startsWith(expandPrefix)) continue
+    if (!key.startsWith(activeCachePrefix)) {
+      delete dirCache[key]
+      continue
+    }
+    const rel = key.slice(activeCachePrefix.length)
+    if (!expandedSet.has(rel)) {
+      delete dirCache[key]
+    }
+  }
+  await Promise.all([
+    loadDir('', repoPath, showHidden, seq),
+    ...expandedRelDirs.map((rel) => loadDir(rel, repoPath, showHidden, seq))
+  ])
 }
 
 function collapseAllDirs() {
@@ -86,6 +137,71 @@ watch(
   { immediate: true }
 )
 
+function getAncestorDirs(relPath: string): string[] {
+  const parts = relPath.replace(/\\/g, '/').split('/').filter(Boolean)
+  const dirs: string[] = []
+  for (let i = 0; i < parts.length - 1; i++) {
+    dirs.push(parts.slice(0, i + 1).join('/'))
+  }
+  return dirs
+}
+
+async function applyPendingTreeLocate() {
+  const req = ws.pendingTreeLocate
+  const t = tab.value
+  if (!req || !t || req.repoPath !== t.repoPath || ws.leftTab !== 'files') return
+
+  rootExpanded.value = true
+  const topSeg = req.relPath.split('/')[0] || ''
+  if (filterText.value.trim() && !topSeg.toLowerCase().includes(filterText.value.trim().toLowerCase())) {
+    filterText.value = ''
+  }
+
+  const ancestors = getAncestorDirs(req.relPath)
+  for (const dir of ancestors) {
+    expandedDirs[`${t.repoPath}::${dir}`] = true
+  }
+
+  const repoPath = t.repoPath
+  const showHidden = t.showHiddenFiles
+  await Promise.all([
+    loadDir('', repoPath, showHidden),
+    ...ancestors.map((dir) => loadDir(dir, repoPath, showHidden))
+  ])
+
+  ws.clearPendingTreeLocate(req.token)
+  await nextTick()
+
+  const container = treeScrollRef.value
+  if (container) {
+    const rows = container.querySelectorAll<HTMLElement>('[data-tree-rel-path]')
+    for (const row of rows) {
+      if (row.dataset.treeRelPath === req.relPath) {
+        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        break
+      }
+    }
+  }
+
+  locatedFlashPath.value = req.relPath
+  if (locateFlashTimer) clearTimeout(locateFlashTimer)
+  locateFlashTimer = setTimeout(() => {
+    if (locatedFlashPath.value === req.relPath) {
+      locatedFlashPath.value = null
+    }
+  }, 1500)
+}
+
+watch(
+  () => [ws.pendingTreeLocate?.token, ws.leftTab, ws.activeRepoPath],
+  () => {
+    if (ws.pendingTreeLocate) {
+      void applyPendingTreeLocate()
+    }
+  },
+  { immediate: true }
+)
+
 function getDirEntries(relDir: string): FileEntry[] {
   const t = tab.value
   if (!t) return []
@@ -99,10 +215,20 @@ function getDirEntries(relDir: string): FileEntry[] {
 async function toggleDir(relDir: string) {
   const t = tab.value
   if (!t) return
+  ws.selectTreePath(relDir)
   const expandKey = `${t.repoPath}::${relDir}`
   expandedDirs[expandKey] = !expandedDirs[expandKey]
   if (expandedDirs[expandKey]) {
     await loadDir(relDir)
+  }
+}
+
+function handleTreeItemClick(entry: FileEntry) {
+  ws.selectTreePath(entry.relPath)
+  if (entry.isDir) {
+    void toggleDir(entry.relPath)
+  } else {
+    void ws.openCodeTab(entry.relPath)
   }
 }
 
@@ -395,6 +521,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (locateFlashTimer) {
+    clearTimeout(locateFlashTimer)
+    locateFlashTimer = null
+  }
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('keydown', onMenuKeydown)
   window.removeEventListener('resize', closeContextMenu)
@@ -777,6 +907,19 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
+            class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-35 disabled:cursor-default"
+            :disabled="!canLocateActiveFile"
+            title="定位当前打开的文件到工程目录"
+            @click="ws.locateFileInTree()"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="4.5" />
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+              <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+            </svg>
+          </button>
+          <button
+            type="button"
             class="p-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
             title="全部折叠目录"
             @click="collapseAllDirs"
@@ -809,6 +952,7 @@ onBeforeUnmount(() => {
       </div>
 
       <div
+        ref="treeScrollRef"
         class="flex-1 overflow-y-auto p-1.5 space-y-0.5"
         data-file-tree-drop-dir=""
         @scroll="closeContextMenu"
@@ -849,24 +993,31 @@ onBeforeUnmount(() => {
           v-for="item in flattenedTree"
           :key="item.entry.relPath"
           type="button"
-          class="w-full text-left pr-2.5 py-1 rounded flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
+          class="w-full text-left pr-2.5 py-1 rounded flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer transition-colors"
+          :data-tree-rel-path="item.entry.relPath"
           :data-file-tree-drop-dir="item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
           :style="{
             paddingLeft: `${12 + item.depth * 16}px`,
             background:
-              tab?.activeCodeFile === item.entry.relPath
-                ? 'var(--gk-select)'
-                : isMenuTarget('file-entry', item.entry.relPath)
-                  ? 'var(--gk-hover)'
-                  : '',
+              locatedFlashPath === item.entry.relPath
+                ? 'rgba(63, 182, 198, 0.28)'
+                : tab?.activeCodeFile === item.entry.relPath ||
+                    (tab?.lastPathSource === 'tree' && tab?.selectedTreePath === item.entry.relPath)
+                  ? 'var(--gk-select)'
+                  : isMenuTarget('file-entry', item.entry.relPath)
+                    ? 'var(--gk-hover)'
+                    : '',
             outline:
-              item.entry.isDir && dragOverDir === item.entry.relPath
-                ? '1px dashed var(--gk-teal)'
-                : 'none'
+              locatedFlashPath === item.entry.relPath
+                ? '1px solid var(--gk-teal)'
+                : item.entry.isDir && dragOverDir === item.entry.relPath
+                  ? '1px dashed var(--gk-teal)'
+                  : 'none'
           }"
           :title="`${item.entry.relPath}（右键管理文件）`"
-          @click="item.entry.isDir ? toggleDir(item.entry.relPath) : ws.openCodeTab(item.entry.relPath)"
+          @click="handleTreeItemClick(item.entry)"
           @contextmenu="
+            ws.selectTreePath(item.entry.relPath);
             openContextMenu($event, {
               kind: 'file-entry',
               entry: item.entry,

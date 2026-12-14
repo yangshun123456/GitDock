@@ -13,14 +13,36 @@ import { markdown } from '@codemirror/lang-markdown'
 import { yaml } from '@codemirror/lang-yaml'
 import * as api from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
+import { useTerminalStore } from '../stores/terminal'
 import { modKeyLabel } from '../utils/platform'
 import { getFileIconSpec } from '../utils/fileIcons'
 import { getExternalFilePath, isExternalFileKey } from '../utils/externalFile'
 import { extractMarkdownImagePaths, renderMarkdownHtml } from '../utils/markdown'
 import { cmChineseSearchExtension } from '../utils/cmChineseSearch'
-import type { DiffLine } from '../api/wails'
+import { createCodeIntelExtension, flashCodeLineEffect, type CodeIntelCoords } from '../utils/cmCodeIntel'
+import { createPackageScriptsExtension } from '../utils/cmPackageScripts'
+import {
+  buildScriptRunCommand,
+  detectPackageManager,
+  getPackageJsonWorkDir,
+  isPackageJsonPath,
+  type PackageManagerName,
+  type PackageScriptEntry
+} from '../utils/packageScripts'
+import {
+  extractLocalExports,
+  findLocalSymbolLocations,
+  inspectCodePosition,
+  mergeDirtySearchResults,
+  parseDocumentImports,
+  parseDocumentSymbols
+} from '../utils/codeIntel'
+import SymbolPickerPopover from './SymbolPickerPopover.vue'
+import type { DiffLine, ExportedSymbol, SymbolLocation } from '../api/wails'
+import type { CodeLocation } from '../stores/workspace'
 
 const ws = useWorkspaceStore()
+const termStore = useTerminalStore()
 const tab = computed(() => ws.activeTab)
 const snap = computed(() => ws.activeSnapshot)
 const mod = computed(() => modKeyLabel(ws.envInfo?.os))
@@ -31,7 +53,421 @@ const langCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const editableCompartment = new Compartment()
 const fontCompartment = new Compartment()
+const scriptGutterCompartment = new Compartment()
+const detectedPkgManagerHint = ref<PackageManagerName | null>(null)
 let ignoreDocUpdate = false
+let flashLineTimer: ReturnType<typeof setTimeout> | null = null
+
+const symbolPicker = reactive<{
+  visible: boolean
+  title: string
+  subtitle: string
+  symbol: string
+  items: SymbolLocation[]
+  anchorX: number
+  anchorY: number
+  anchorTop: number
+  fromLoc: CodeLocation | null
+}>({
+  visible: false,
+  title: '',
+  subtitle: '',
+  symbol: '',
+  items: [],
+  anchorX: 0,
+  anchorY: 0,
+  anchorTop: 0,
+  fromLoc: null
+})
+
+function closeSymbolPicker() {
+  symbolPicker.visible = false
+}
+
+function getCurrentCodeLocation(): CodeLocation | undefined {
+  if (!currentFile.value) return undefined
+  if (!cmView) {
+    return { filePath: currentFile.value, line: 1, col: 1 }
+  }
+  const head = cmView.state.selection.main.head
+  const lineInfo = cmView.state.doc.lineAt(head)
+  return {
+    filePath: currentFile.value,
+    line: lineInfo.number,
+    col: head - lineInfo.from + 1
+  }
+}
+
+function handleNavigateCodeBack() {
+  closeSymbolPicker()
+  void ws.navigateCodeBack(getCurrentCodeLocation())
+}
+
+function handleNavigateCodeForward() {
+  closeSymbolPicker()
+  void ws.navigateCodeForward(getCurrentCodeLocation())
+}
+
+async function resolveExportLocationInTarget(
+  repoPath: string,
+  targetRelPath: string,
+  exportedName: string,
+  isDefault: boolean
+): Promise<{ line: number; col: number }> {
+  const dirtyText = tab.value?.dirtyFiles[targetRelPath]
+  let exportsList: ExportedSymbol[] = []
+  if (typeof dirtyText === 'string') {
+    exportsList = extractLocalExports(dirtyText, targetRelPath)
+  } else {
+    try {
+      exportsList = await api.extractFileExports(repoPath, targetRelPath)
+    } catch {
+      exportsList = []
+    }
+  }
+
+  if (!isDefault && exportedName && exportedName !== '*') {
+    const exact = exportsList.find((e) => e.name === exportedName)
+    if (exact) return { line: exact.line, col: exact.col }
+    // Also check non-exported or local definitions in target file (e.g. `export { foo }` pointing to `function foo`)
+    if (typeof dirtyText === 'string') {
+      const syms = parseDocumentSymbols(dirtyText, targetRelPath)
+      const hit = syms.find((s) => s.name === exportedName)
+      if (hit) return { line: hit.line, col: hit.col }
+    } else {
+      try {
+        const fileRes = await api.readTextFile(repoPath, targetRelPath)
+        if (!fileRes.isBinary && !fileRes.tooLarge && fileRes.content) {
+          const syms = parseDocumentSymbols(fileRes.content, targetRelPath)
+          const hit = syms.find((s) => s.name === exportedName)
+          if (hit) return { line: hit.line, col: hit.col }
+        }
+      } catch {
+        // Ignore fallback failure
+      }
+    }
+  } else if (isDefault) {
+    const defHit = exportsList.find((e) => e.detail.includes('export default')) || exportsList[0]
+    if (defHit) return { line: defHit.line, col: defHit.col }
+  }
+
+  return { line: 1, col: 1 }
+}
+
+async function getImportTargetExports(specifier: string): Promise<ExportedSymbol[]> {
+  if (!ws.activeRepoPath || !currentFile.value || isCurrentExternal.value) return []
+  try {
+    const resolved = await api.resolveImportPath(ws.activeRepoPath, currentFile.value, specifier)
+    if (!resolved) return []
+    const dirtyText = tab.value?.dirtyFiles[resolved]
+    if (typeof dirtyText === 'string') {
+      return extractLocalExports(dirtyText, resolved)
+    }
+    return await api.extractFileExports(ws.activeRepoPath, resolved)
+  } catch {
+    return []
+  }
+}
+
+async function getImportPathCandidates(prefix: string) {
+  if (!ws.activeRepoPath || !currentFile.value || isCurrentExternal.value) return []
+  try {
+    return await api.listImportPathCandidates(ws.activeRepoPath, currentFile.value, prefix)
+  } catch {
+    return []
+  }
+}
+
+function openSymbolPicker(
+  title: string,
+  subtitle: string,
+  symbol: string,
+  items: SymbolLocation[],
+  coords: CodeIntelCoords,
+  fromLoc: CodeLocation
+) {
+  symbolPicker.title = title
+  symbolPicker.subtitle = subtitle
+  symbolPicker.symbol = symbol
+  symbolPicker.items = items
+  symbolPicker.anchorX = coords.x
+  symbolPicker.anchorY = coords.y
+  symbolPicker.anchorTop = coords.top
+  symbolPicker.fromLoc = fromLoc
+  symbolPicker.visible = true
+}
+
+function onSelectSymbolLocation(item: SymbolLocation) {
+  const fromLoc = symbolPicker.fromLoc || getCurrentCodeLocation()
+  closeSymbolPicker()
+  void ws.openCodeTabAt(item.relPath, item.line, item.col, item.endCol, fromLoc)
+}
+
+async function runFindReferences(
+  symbol: string,
+  docText: string,
+  fromLoc: CodeLocation,
+  coords: CodeIntelCoords,
+  excludeLoc?: { filePath: string; line: number; col: number }
+) {
+  let refs: SymbolLocation[] = []
+  let truncated = false
+
+  if (isCurrentExternal.value || !ws.activeRepoPath) {
+    refs = findLocalSymbolLocations(docText, currentFile.value, symbol).references
+  } else {
+    try {
+      const backend = await api.searchCodeSymbols(ws.activeRepoPath, symbol, currentFile.value)
+      const dirtyMap: Record<string, string> = { ...(tab.value?.dirtyFiles || {}) }
+      if (!(currentFile.value in dirtyMap)) {
+        dirtyMap[currentFile.value] = docText
+      }
+      const merged = mergeDirtySearchResults(backend, dirtyMap, symbol, currentFile.value)
+      refs = merged.references
+      truncated = merged.truncated
+    } catch {
+      refs = findLocalSymbolLocations(docText, currentFile.value, symbol).references
+    }
+  }
+
+  if (excludeLoc) {
+    refs = refs.filter(
+      (r) => !(r.relPath === excludeLoc.filePath && r.line === excludeLoc.line && r.col === excludeLoc.col)
+    )
+  }
+
+  if (refs.length === 0) {
+    ws.showNotice({ type: 'info', message: `未找到“${symbol}”的调用或引用` })
+    return
+  }
+  if (refs.length === 1) {
+    const only = refs[0]
+    await ws.openCodeTabAt(only.relPath, only.line, only.col, only.endCol, fromLoc)
+    return
+  }
+
+  openSymbolPicker(
+    `“${symbol}” 的 ${refs.length} 处调用引用`,
+    truncated ? '结果较多，已截断展示前 200 条' : '',
+    symbol,
+    refs,
+    coords,
+    fromLoc
+  )
+}
+
+async function handleSmartJump(view: EditorView, pos: number, coords: CodeIntelCoords) {
+  if (!currentFile.value) return
+  closeSymbolPicker()
+  const docText = view.state.doc.toString()
+  const target = inspectCodePosition(docText, currentDisplayPath.value, pos)
+  if (!target) return
+
+  const lineInfo = view.state.doc.lineAt(pos)
+  const fromLoc: CodeLocation = {
+    filePath: currentFile.value,
+    line: lineInfo.number,
+    col: pos - lineInfo.from + 1
+  }
+
+  // 1. Clicked on import / require / src / href path string
+  if (target.kind === 'import-path') {
+    if (isCurrentExternal.value || !ws.activeRepoPath) {
+      ws.showNotice({ type: 'info', message: '外部只读预览文件不支持跨文件跳转' })
+      return
+    }
+    try {
+      const resolved = await api.resolveImportPath(ws.activeRepoPath, currentFile.value, target.specifier)
+      if (!resolved) {
+        ws.showNotice({ type: 'info', message: `未找到对应文件：${target.specifier}` })
+        return
+      }
+      await ws.openCodeTabAt(resolved, 1, 1, undefined, fromLoc)
+    } catch (err) {
+      ws.showNotice({ type: 'error', message: `解析路径失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+    return
+  }
+
+  // 2. Clicked on imported symbol name inside `import { a as b } from './x'`
+  if (target.kind === 'import-symbol') {
+    if (isCurrentExternal.value || !ws.activeRepoPath) {
+      ws.showNotice({ type: 'info', message: '外部只读预览文件不支持跨文件跳转' })
+      return
+    }
+    try {
+      const resolved = await api.resolveImportPath(ws.activeRepoPath, currentFile.value, target.specifier)
+      if (!resolved) {
+        ws.showNotice({ type: 'info', message: `未找到导入目标文件：${target.specifier}` })
+        return
+      }
+      const loc = await resolveExportLocationInTarget(
+        ws.activeRepoPath,
+        resolved,
+        target.importedName,
+        target.isDefault
+      )
+      await ws.openCodeTabAt(resolved, loc.line, loc.col, undefined, fromLoc)
+    } catch (err) {
+      ws.showNotice({ type: 'error', message: `跳转导入定义失败：${err instanceof Error ? err.message : String(err)}` })
+    }
+    return
+  }
+
+  // 3. Clicked on a local definition -> Find References (jump to call sites)
+  if (target.kind === 'definition') {
+    await runFindReferences(target.symbol, docText, fromLoc, coords, {
+      filePath: currentFile.value,
+      line: target.line,
+      col: target.col
+    })
+    return
+  }
+
+  // 4. Clicked on a call / usage site -> Go to Definition
+  const symbol = target.symbol
+  // 4a. Same-file local definition
+  const localDefs = parseDocumentSymbols(docText, currentDisplayPath.value).filter((d) => d.name === symbol)
+  if (localDefs.length === 1) {
+    const d = localDefs[0]
+    await ws.openCodeTabAt(currentFile.value, d.line, d.col, d.col + d.name.length, fromLoc)
+    return
+  }
+  if (localDefs.length > 1) {
+    const rawLines = docText.split('\n')
+    const locs: SymbolLocation[] = localDefs.map((d) => ({
+      relPath: currentFile.value,
+      line: d.line,
+      col: d.col,
+      endCol: d.col + d.name.length,
+      preview: (rawLines[d.line - 1] || d.detail).trim(),
+      kind: d.kind
+    }))
+    openSymbolPicker(`“${symbol}” 的 ${locs.length} 处本文件定义`, '', symbol, locs, coords, fromLoc)
+    return
+  }
+
+  // 4b. Imported symbol (follows alias `importedName`)
+  if (!isCurrentExternal.value && ws.activeRepoPath) {
+    const imports = parseDocumentImports(docText, currentDisplayPath.value)
+    const impHit = imports.find((i) => i.localName === symbol)
+    if (impHit) {
+      try {
+        const resolved = await api.resolveImportPath(ws.activeRepoPath, currentFile.value, impHit.specifier)
+        if (resolved) {
+          const loc = impHit.isNamespace
+            ? { line: 1, col: 1 }
+            : await resolveExportLocationInTarget(
+                ws.activeRepoPath,
+                resolved,
+                impHit.importedName,
+                impHit.isDefault
+              )
+          await ws.openCodeTabAt(resolved, loc.line, loc.col, undefined, fromLoc)
+          return
+        }
+      } catch {
+        // Fall through to repo-wide search
+      }
+    }
+
+    // 4c. Repo-wide symbol definition search (merged with unsaved dirtyFiles)
+    try {
+      const backend = await api.searchCodeSymbols(ws.activeRepoPath, symbol, currentFile.value)
+      const dirtyMap: Record<string, string> = { ...(tab.value?.dirtyFiles || {}) }
+      if (!(currentFile.value in dirtyMap)) {
+        dirtyMap[currentFile.value] = docText
+      }
+      const merged = mergeDirtySearchResults(backend, dirtyMap, symbol, currentFile.value)
+      if (merged.definitions.length === 1) {
+        const d = merged.definitions[0]
+        await ws.openCodeTabAt(d.relPath, d.line, d.col, d.endCol, fromLoc)
+        return
+      }
+      if (merged.definitions.length > 1) {
+        openSymbolPicker(
+          `“${symbol}” 的 ${merged.definitions.length} 处定义`,
+          merged.truncated ? '结果较多，已截断展示前 200 条' : '',
+          symbol,
+          merged.definitions,
+          coords,
+          fromLoc
+        )
+        return
+      }
+
+      // No definition found: gracefully fall back to showing other call/usage references if any
+      const otherRefs = merged.references.filter(
+        (r) => !(r.relPath === fromLoc.filePath && r.line === fromLoc.line)
+      )
+      if (otherRefs.length > 0) {
+        openSymbolPicker(
+          `未找到定义，“${symbol}” 有 ${otherRefs.length} 处相关引用`,
+          '',
+          symbol,
+          otherRefs,
+          coords,
+          fromLoc
+        )
+        return
+      }
+    } catch {
+      // Ignore and show not found notice
+    }
+  }
+
+  ws.showNotice({ type: 'info', message: `未找到“${symbol}”的定义位置` })
+}
+
+async function handleFindReferences(view: EditorView, pos: number, coords: CodeIntelCoords) {
+  if (!currentFile.value) return
+  closeSymbolPicker()
+  const docText = view.state.doc.toString()
+  const target = inspectCodePosition(docText, currentDisplayPath.value, pos)
+  if (!target || target.kind === 'import-path') return
+
+  const symbol = target.kind === 'import-symbol' ? target.localName : target.symbol
+  const lineInfo = view.state.doc.lineAt(pos)
+  const fromLoc: CodeLocation = {
+    filePath: currentFile.value,
+    line: lineInfo.number,
+    col: pos - lineInfo.from + 1
+  }
+  await runFindReferences(symbol, docText, fromLoc, coords, {
+    filePath: currentFile.value,
+    line: fromLoc.line,
+    col: fromLoc.col
+  })
+}
+
+function applyPendingCodeJump() {
+  const jump = tab.value?.pendingCodeJump
+  if (!jump || !cmView || !isCodeView.value || !showCodeEditor.value) return
+  if (jump.filePath !== currentFile.value) return
+
+  const doc = cmView.state.doc
+  const safeLine = Math.min(Math.max(1, jump.line), doc.lines)
+  const lineInfo = doc.line(safeLine)
+  const colOffset = Math.min(Math.max(0, jump.col - 1), lineInfo.length)
+  const anchor = lineInfo.from + colOffset
+
+  cmView.dispatch({
+    selection: { anchor },
+    effects: [
+      EditorView.scrollIntoView(anchor, { y: 'center' }),
+      flashCodeLineEffect.of(safeLine)
+    ]
+  })
+  cmView.focus()
+
+  if (flashLineTimer) clearTimeout(flashLineTimer)
+  flashLineTimer = setTimeout(() => {
+    cmView?.dispatch({ effects: flashCodeLineEffect.of(0) })
+    flashLineTimer = null
+  }, 1500)
+
+  ws.clearPendingCodeJump(jump.token)
+}
 
 const isCodeView = computed(() => tab.value?.activeView === 'code')
 const currentFile = computed(() => {
@@ -179,7 +615,9 @@ watch(
   () => {
     imageZoomMode.value = 'fit'
     imageNaturalSize.value = null
-  }
+    void refreshPackageManagerHint()
+  },
+  { immediate: true }
 )
 
 watch(
@@ -260,6 +698,67 @@ function buildCodeFontTheme(fontSize: number) {
   })
 }
 
+function buildScriptGutterExtension() {
+  if (!isPackageJsonPath(currentDisplayPath.value) || isCurrentExternal.value) {
+    return []
+  }
+  return createPackageScriptsExtension({
+    getFilePath: () => currentDisplayPath.value,
+    getPackageManagerHint: () => detectedPkgManagerHint.value,
+    onRunScript: (script, pkgManager) => {
+      void handleRunPackageScript(script, pkgManager)
+    }
+  })
+}
+
+async function refreshPackageManagerHint() {
+  detectedPkgManagerHint.value = null
+  const repoPath = ws.activeRepoPath
+  const fp = currentDisplayPath.value
+  if (!repoPath || !fp || isCurrentExternal.value || !isPackageJsonPath(fp)) return
+  const workDir = getPackageJsonWorkDir(fp)
+  try {
+    const entries = await api.listDirectory(repoPath, workDir, false)
+    const names = entries.map((e) => e.name)
+    let mgr = detectPackageManager('{}', names)
+    if (mgr === 'npm' && workDir !== '') {
+      const rootEntries = await api.listDirectory(repoPath, '', false).catch(() => [])
+      mgr = detectPackageManager('{}', rootEntries.map((e) => e.name))
+    }
+    if (currentDisplayPath.value === fp && ws.activeRepoPath === repoPath) {
+      detectedPkgManagerHint.value = mgr
+      if (cmView) {
+        cmView.dispatch({
+          effects: scriptGutterCompartment.reconfigure(buildScriptGutterExtension())
+        })
+      }
+    }
+  } catch {
+    // Ignore directory probe failure; falls back to packageManager field or npm
+  }
+}
+
+async function handleRunPackageScript(script: PackageScriptEntry, pkgManager: PackageManagerName) {
+  const repoPath = ws.activeRepoPath
+  const fp = currentDisplayPath.value
+  if (!repoPath || !fp || isCurrentExternal.value) return
+  const workDir = getPackageJsonWorkDir(fp)
+  const cmd = buildScriptRunCommand(pkgManager, script.name)
+  const dirTag = workDir ? `${workDir.split('/').pop()}:${script.name}` : script.name
+  try {
+    await termStore.runScriptInDir(repoPath, workDir, dirTag, cmd)
+    ws.showNotice({
+      type: 'info',
+      message: `正在终端运行 ${cmd}${workDir ? `（${workDir}）` : ''}`
+    })
+  } catch (err) {
+    ws.showNotice({
+      type: 'error',
+      message: `运行脚本失败：${err instanceof Error ? err.message : String(err)}`
+    })
+  }
+}
+
 function createEditor() {
   if (!editorMount.value) return
   if (cmView) {
@@ -269,12 +768,27 @@ function createEditor() {
   const state = EditorState.create({
     doc: editorText.value,
     extensions: [
+      scriptGutterCompartment.of(buildScriptGutterExtension()),
       basicSetup,
       cmBaseTheme,
       fontCompartment.of(buildCodeFontTheme(ws.codeFontSize)),
       langCompartment.of(resolveLanguageExt(currentDisplayPath.value)),
       themeCompartment.of(ws.theme === 'dark' ? oneDark : []),
       cmChineseSearchExtension,
+      createCodeIntelExtension({
+        getFilePath: () => currentDisplayPath.value,
+        isExternal: () => isCurrentExternal.value,
+        getImportPathCandidates,
+        getImportTargetExports,
+        onSmartJump: (view, pos, coords) => {
+          void handleSmartJump(view, pos, coords)
+        },
+        onFindReferences: (view, pos, coords) => {
+          void handleFindReferences(view, pos, coords)
+        },
+        onNavigateBack: handleNavigateCodeBack,
+        onNavigateForward: handleNavigateCodeForward
+      }),
       editableCompartment.of(EditorView.editable.of(isEditableFile.value)),
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !ignoreDocUpdate && tab.value && currentFile.value && !isCurrentExternal.value) {
@@ -296,6 +810,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (flashLineTimer) {
+    clearTimeout(flashLineTimer)
+    flashLineTimer = null
+  }
   window.removeEventListener('click', closeTabMenu)
   window.removeEventListener('keydown', onTabMenuKeydown)
   window.removeEventListener('resize', closeTabMenu)
@@ -312,6 +830,7 @@ watch(
     } else if (cmView) {
       cmView.dispatch({
         effects: [
+          scriptGutterCompartment.reconfigure(buildScriptGutterExtension()),
           langCompartment.reconfigure(resolveLanguageExt(currentDisplayPath.value)),
           editableCompartment.reconfigure(EditorView.editable.of(isEditableFile.value))
         ]
@@ -326,6 +845,15 @@ watch(
       }
       cmView.requestMeasure()
     }
+    applyPendingCodeJump()
+  },
+  { flush: 'post' }
+)
+
+watch(
+  () => tab.value?.pendingCodeJump?.token,
+  () => {
+    applyPendingCodeJump()
   },
   { flush: 'post' }
 )
@@ -639,6 +1167,13 @@ function closeAllTabsFromMenu() {
   ws.closeCodeTabs(() => true)
 }
 
+function locateTabFromMenu() {
+  const fp = tabMenu.value?.filePath
+  closeTabMenu()
+  if (!fp) return
+  ws.locateFileInTree(fp)
+}
+
 async function copyTabPathFromMenu() {
   const fp = tabMenu.value?.filePath
   closeTabMenu()
@@ -676,6 +1211,7 @@ const minimapTicks = computed(() => {
     class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative"
     style="background: var(--gk-canvas);"
     data-code-editor-drop="true"
+    @mousedown="ws.markEditorPathFocus()"
     @dragenter.prevent="externalDropActive = true"
     @dragover.prevent="externalDropActive = true"
     @dragleave.self="externalDropActive = false"
@@ -781,6 +1317,31 @@ const minimapTicks = computed(() => {
           "
         >
           <div class="flex items-center gap-2 min-w-0">
+            <div
+              v-if="showCodeEditor"
+              class="flex items-center gap-0.5 shrink-0"
+            >
+              <button
+                type="button"
+                class="w-6 h-6 rounded flex items-center justify-center text-xs hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                style="color: var(--gk-muted);"
+                :disabled="!ws.canNavigateCodeBack"
+                title="返回上一跳转位置 (Alt+←)"
+                @click="handleNavigateCodeBack"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                class="w-6 h-6 rounded flex items-center justify-center text-xs hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-30 disabled:cursor-default"
+                style="color: var(--gk-muted);"
+                :disabled="!ws.canNavigateCodeForward"
+                title="前进到下一位置 (Alt+→)"
+                @click="handleNavigateCodeForward"
+              >
+                →
+              </button>
+            </div>
             <span
               v-if="isCurrentExternal"
               class="px-2 py-0.5 rounded text-xs font-semibold shrink-0"
@@ -791,6 +1352,20 @@ const minimapTicks = computed(() => {
             <span class="font-mono-code text-[13px] truncate" style="color: var(--gk-text);" :title="currentDisplayPath">
               {{ currentDisplayPath }}
             </span>
+            <button
+              v-if="!isCurrentExternal"
+              type="button"
+              class="w-6 h-6 rounded flex items-center justify-center shrink-0 hover:bg-[var(--gk-hover)] cursor-pointer"
+              style="color: var(--gk-muted);"
+              title="在左侧工程目录中定位此文件"
+              @click="ws.locateFileInTree(currentFile)"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="8" cy="8" r="4.5" />
+                <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+              </svg>
+            </button>
             <span
               v-if="isDirty && !isCurrentExternal"
               class="px-2 py-0.5 rounded text-xs shrink-0"
@@ -801,6 +1376,14 @@ const minimapTicks = computed(() => {
           </div>
 
           <div class="flex items-center gap-2 shrink-0">
+            <span
+              v-if="showCodeEditor && !isCurrentExternal"
+              class="hidden xl:inline text-[11px] shrink-0"
+              style="color: var(--gk-dim);"
+              :title="`按住 ${mod} 点击路径/函数可跳转，F12 跳定义，Shift+F12 查引用`"
+            >
+              {{ mod }}+点击跳转 · F12
+            </span>
             <!-- Markdown / SVG Mode Switcher: Preview | Split | Code -->
             <div
               v-if="supportsPreviewToggle"
@@ -1370,6 +1953,15 @@ const minimapTicks = computed(() => {
         <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
 
         <button
+          v-if="tabMenu.filePath && !isExternalFileKey(tabMenu.filePath)"
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+          @click="locateTabFromMenu"
+        >
+          🎯 在工程目录中定位
+        </button>
+
+        <button
           type="button"
           class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
           @click="copyTabPathFromMenu"
@@ -1437,6 +2029,20 @@ const minimapTicks = computed(() => {
         </button>
       </template>
     </div>
+
+    <SymbolPickerPopover
+      :visible="symbolPicker.visible"
+      :title="symbolPicker.title"
+      :subtitle="symbolPicker.subtitle"
+      :items="symbolPicker.items"
+      :anchor-x="symbolPicker.anchorX"
+      :anchor-y="symbolPicker.anchorY"
+      :anchor-top="symbolPicker.anchorTop"
+      :current-file="currentFile"
+      :symbol="symbolPicker.symbol"
+      @select="onSelectSymbolLocation"
+      @close="closeSymbolPicker"
+    />
   </div>
 </template>
 

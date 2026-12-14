@@ -105,6 +105,7 @@ func runGitWithTimeout(ctx context.Context, repoPath string, timeout time.Durati
 		cmd.Stderr = &stderr
 	}
 
+	startedAt := time.Now()
 	err := cmd.Run()
 	if streamW != nil {
 		streamW.Flush()
@@ -118,7 +119,10 @@ func runGitWithTimeout(ctx context.Context, repoPath string, timeout time.Durati
 			exitCode = -1
 		}
 	}
-	return stdout.String(), stderr.String(), exitCode, err
+	outStr := stdout.String()
+	errStr := stderr.String()
+	recordCommandLog(repoPath, args, outStr, errStr, exitCode, err, time.Since(startedAt))
+	return outStr, errStr, exitCode, err
 }
 
 // DetectGitVersion checks if system git is available and returns its version string.

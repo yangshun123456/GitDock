@@ -5,6 +5,10 @@ import type { PullStrategy } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
 import ChevronIcon from './ChevronIcon.vue'
 
+const props = defineProps<{
+  aiOpen?: boolean
+}>()
+
 const emit = defineEmits<{
   (e: 'openPalette'): void
   (e: 'openCreateBranch'): void
@@ -12,6 +16,7 @@ const emit = defineEmits<{
   (e: 'requestSoftUndo'): void
   (e: 'requestPush'): void
   (e: 'openAiAssistant'): void
+  (e: 'toggleRightPanel'): void
 }>()
 
 const ws = useWorkspaceStore()
@@ -404,8 +409,9 @@ function toggleCodeView() {
       <button
         type="button"
         class="flex flex-col items-center justify-center px-3.5 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
+        :style="{ background: props.aiOpen ? 'rgba(177, 92, 230, 0.22)' : '' }"
         :disabled="!tab"
-        title="打开 AI Git 操作助手与提交前代码审查"
+        title="展开/收起右侧 AI 助手抽屉（Git 操作助手与代码审查）"
         @click="emit('openAiAssistant')"
       >
         <span class="leading-tight font-medium" style="color: #d6a8ff; font-size: var(--ui-font-sm);">AI 助手</span>
@@ -467,14 +473,30 @@ function toggleCodeView() {
       </button>
     </div>
 
-    <!-- Right: Refresh + Right Panel Toggle + Search -->
+    <!-- Right: Git Log + Refresh + Right Panel Toggle + Search -->
     <div class="flex items-center gap-1.5 shrink-0 flex-1 justify-end">
+      <button
+        type="button"
+        class="px-2 py-1.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer inline-flex items-center gap-1 text-xs font-medium"
+        :style="{
+          background: ws.gitLogOpen ? 'rgba(63,182,198,0.18)' : '',
+          color: ws.gitLogOpen ? 'var(--gk-teal)' : 'var(--gk-muted)'
+        }"
+        title="展开/收起 Git 命令执行日志"
+        @click="ws.toggleGitLog()"
+      >
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" class="w-3.5 h-3.5">
+          <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+          <path d="M4.5 6l2 2-2 2M8 10h3.5" />
+        </svg>
+        <span class="hidden lg:inline">Git 日志</span>
+      </button>
       <button
         type="button"
         class="p-2 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
         style="color: var(--gk-muted);"
         title="刷新当前仓库状态"
-        @click="ws.refreshRepo(ws.activeRepoPath, false)"
+        @click="ws.refreshRepo(ws.activeRepoPath, false, { syncFiles: true })"
       >
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" style="width: var(--ui-icon); height: var(--ui-icon);">
           <path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.7h-2.7" />
@@ -484,9 +506,9 @@ function toggleCodeView() {
         v-if="activeView === 'git'"
         type="button"
         class="p-2 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
-        :style="{ color: ws.rightVisible ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+        :style="{ color: ws.rightVisible && !props.aiOpen ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
         title="展开/收起右侧提交面板"
-        @click="ws.rightVisible = !ws.rightVisible"
+        @click="emit('toggleRightPanel')"
       >
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" style="width: var(--ui-icon); height: var(--ui-icon);">
           <rect x="2" y="2.5" width="12" height="11" rx="1.5" />

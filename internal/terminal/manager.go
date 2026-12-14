@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -94,6 +97,11 @@ func (m *Manager) AvailableShells() []ShellOption {
 
 // Create spawns a new local shell PTY inside repoPath.
 func (m *Manager) Create(repoPath, shellID string, cols, rows int) (SessionInfo, error) {
+	return m.CreateInDir(repoPath, "", "", shellID, cols, rows)
+}
+
+// CreateInDir spawns a new local shell PTY bound to repoPath, starting in workDir (relative to repoPath or absolute) with an optional tab title.
+func (m *Manager) CreateInDir(repoPath, workDir, title, shellID string, cols, rows int) (SessionInfo, error) {
 	if cols <= 0 {
 		cols = 80
 	}
@@ -114,16 +122,33 @@ func (m *Manager) Create(repoPath, shellID string, cols, rows int) (SessionInfo,
 		}
 	}
 
-	p, err := startPlatformPTY(repoPath, chosen, cols, rows)
+	launchDir := repoPath
+	trimmedWorkDir := strings.TrimSpace(workDir)
+	if trimmedWorkDir != "" {
+		candidate := trimmedWorkDir
+		if !filepath.IsAbs(candidate) && repoPath != "" {
+			candidate = filepath.Join(repoPath, filepath.FromSlash(trimmedWorkDir))
+		}
+		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+			launchDir = candidate
+		}
+	}
+
+	p, err := startPlatformPTY(launchDir, chosen, cols, rows)
 	if err != nil {
 		return SessionInfo{}, err
+	}
+
+	sessionTitle := strings.TrimSpace(title)
+	if sessionTitle == "" {
+		sessionTitle = chosen.Name
 	}
 
 	id := fmt.Sprintf("term-%d", m.seq.Add(1))
 	info := SessionInfo{
 		SessionID: id,
 		RepoPath:  repoPath,
-		Title:     chosen.Name,
+		Title:     sessionTitle,
 		ShellName: chosen.Name,
 		Running:   false,
 	}

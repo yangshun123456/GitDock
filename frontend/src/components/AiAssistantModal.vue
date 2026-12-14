@@ -211,11 +211,34 @@ function severityMeta(sev: string) {
   }
 }
 
-function onKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape' && props.open) {
-    ev.stopPropagation()
-    emit('close')
-  }
+const drawerWidth = ref(440)
+const resizingDrawer = ref(false)
+let resizeStartX = 0
+let resizeStartW = 440
+
+function startDrawerResize(ev: MouseEvent) {
+  resizingDrawer.value = true
+  resizeStartX = ev.clientX
+  resizeStartW = drawerWidth.value
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('mousemove', onDrawerResizeMove)
+  window.addEventListener('mouseup', stopDrawerResize)
+}
+
+function onDrawerResizeMove(ev: MouseEvent) {
+  if (!resizingDrawer.value) return
+  const dx = resizeStartX - ev.clientX
+  drawerWidth.value = Math.min(720, Math.max(340, Math.round(resizeStartW + dx)))
+}
+
+function stopDrawerResize() {
+  if (!resizingDrawer.value) return
+  resizingDrawer.value = false
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('mousemove', onDrawerResizeMove)
+  window.removeEventListener('mouseup', stopDrawerResize)
 }
 
 let lastAutoRunNonce = 0
@@ -227,7 +250,6 @@ watch(
       if (hasExecutedAnyCommand()) {
         resetAssistantState()
       }
-      window.addEventListener('keydown', onKeydown)
       activeTab.value = mode || 'assistant'
       if (typeof nonce === 'number' && nonce > 0 && nonce !== lastAutoRunNonce && props.initialPrompt?.trim()) {
         lastAutoRunNonce = nonce
@@ -241,7 +263,6 @@ watch(
         void runCodeReview()
       }
     } else {
-      window.removeEventListener('keydown', onKeydown)
       if (hasExecutedAnyCommand()) {
         resetAssistantState()
       }
@@ -266,80 +287,96 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onKeydown)
+  stopDrawerResize()
 })
 </script>
 
 <template>
-  <div
-    v-if="open"
-    class="fixed inset-0 z-50 flex items-center justify-center p-4"
-    style="background: rgba(0, 0, 0, 0.58); backdrop-filter: blur(3px);"
-    @click.self="emit('close')"
-  >
+  <template v-if="open">
+    <!-- Draggable Left Edge Resize Handle -->
     <div
-      class="w-full max-w-3xl rounded-xl border shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
-      style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
+      class="w-1.5 -mx-0.5 z-20 shrink-0 cursor-col-resize transition-colors select-none hover:bg-[var(--gk-blue)]/45"
+      :style="resizingDrawer ? { background: 'rgba(177, 92, 230, 0.55)' } : undefined"
+      title="左右拖动调整 AI 助手抽屉宽度（双击恢复默认）"
+      @mousedown.prevent="startDrawerResize"
+      @dblclick="drawerWidth = 440"
+    />
+
+    <aside
+      class="shrink-0 h-full flex flex-col border-l overflow-hidden"
+      :style="{
+        width: `${drawerWidth}px`,
+        background: 'var(--gk-right)',
+        borderColor: 'var(--gk-border)',
+        color: 'var(--gk-text)',
+        boxShadow: '-8px 0 24px rgba(0, 0, 0, 0.18)'
+      }"
+      @keydown.esc.stop="emit('close')"
     >
       <!-- Header -->
       <div
-        class="px-5 py-3 border-b flex items-center justify-between gap-3 shrink-0"
+        class="px-3.5 py-2.5 border-b space-y-2 shrink-0 select-none"
         style="background: var(--gk-toolbar); border-color: var(--gk-border);"
       >
-        <div class="flex items-center gap-3 min-w-0">
-          <span
-            class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 text-sm"
-            style="background: rgba(177, 92, 230, 0.2); color: #d6a8ff;"
-          >
-            ✨
-          </span>
-          <div class="flex items-center gap-1 p-0.5 rounded-lg border" style="background: var(--gk-inset); border-color: var(--gk-border);">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span
+              class="w-6 h-6 rounded-md flex items-center justify-center shrink-0 text-xs"
+              style="background: rgba(177, 92, 230, 0.22); color: #d6a8ff;"
+            >
+              ✨
+            </span>
+            <span class="text-[13.5px] font-semibold truncate">AI 助手</span>
+            <span class="font-mono-code text-[11px] truncate" style="color: var(--gk-dim);">
+              {{ ws.aiConfig.model || '未配置模型' }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              class="px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors"
-              :style="
-                activeTab === 'assistant'
-                  ? 'background: var(--gk-toolbar); color: var(--gk-text);'
-                  : 'color: var(--gk-muted);'
-              "
-              @click="activeTab = 'assistant'"
+              class="px-2 py-0.5 rounded text-xs hover:bg-[var(--gk-hover)] cursor-pointer"
+              style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
+              @click="emit('openAiSettings')"
             >
-              💬 AI Git 操作助手
+              模型配置
             </button>
             <button
               type="button"
-              class="px-3 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors"
-              :style="
-                activeTab === 'review'
-                  ? 'background: var(--gk-toolbar); color: var(--gk-text);'
-                  : 'color: var(--gk-muted);'
-              "
-              @click="activeTab = 'review'"
+              class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-hover)] cursor-pointer text-xs"
+              style="color: var(--gk-muted);"
+              title="收起 AI 助手抽屉"
+              @click="emit('close')"
             >
-              🔍 提交前代码审查
+              ✕
             </button>
           </div>
-          <span class="font-mono-code text-xs truncate hidden sm:inline" style="color: var(--gk-dim);">
-            {{ ws.aiConfig.model || '未配置模型' }}
-          </span>
         </div>
 
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="grid grid-cols-2 gap-1 p-0.5 rounded-lg border" style="background: var(--gk-inset); border-color: var(--gk-border);">
           <button
             type="button"
-            class="px-2.5 py-1 rounded text-xs hover:bg-[var(--gk-hover)] cursor-pointer"
-            style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
-            @click="emit('openAiSettings')"
+            class="py-1 rounded-md text-xs font-medium cursor-pointer transition-colors"
+            :style="
+              activeTab === 'assistant'
+                ? 'background: var(--gk-toolbar); color: var(--gk-text);'
+                : 'color: var(--gk-muted);'
+            "
+            @click="activeTab = 'assistant'"
           >
-            模型配置
+            💬 Git 操作助手
           </button>
           <button
             type="button"
-            class="w-7 h-7 rounded flex items-center justify-center hover:bg-[var(--gk-hover)] cursor-pointer"
-            style="color: var(--gk-muted);"
-            @click="emit('close')"
+            class="py-1 rounded-md text-xs font-medium cursor-pointer transition-colors"
+            :style="
+              activeTab === 'review'
+                ? 'background: var(--gk-toolbar); color: var(--gk-text);'
+                : 'color: var(--gk-muted);'
+            "
+            @click="activeTab = 'review'"
           >
-            ✕
+            🔍 提交前代码审查
           </button>
         </div>
       </div>
@@ -364,25 +401,28 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- TAB 1: NATURAL LANGUAGE GIT ASSISTANT -->
-      <div v-else-if="activeTab === 'assistant'" class="flex-1 overflow-y-auto p-5 space-y-4">
+      <div v-else-if="activeTab === 'assistant'" class="flex-1 overflow-y-auto p-4 space-y-4">
         <form class="space-y-2.5" @submit.prevent="runPlan()">
-          <div class="flex gap-2">
-            <input
+          <div class="space-y-2">
+            <textarea
               v-model="promptText"
-              type="text"
-              placeholder="用中文描述你想执行的 Git 操作或提问，例如：撤销最近两次提交但保留修改..."
-              class="flex-1 px-3.5 py-2.5 rounded-lg border text-[13.5px] focus:outline-none"
+              rows="3"
+              placeholder="用中文描述你想执行的 Git 操作或提问，例如：撤销最近两次提交但保留修改...（Enter 发送，Shift+Enter 换行）"
+              class="w-full px-3 py-2 rounded-lg border text-[13px] focus:outline-none resize-none leading-relaxed"
               style="background: var(--gk-inset); border-color: var(--gk-border); color: var(--gk-text);"
               :disabled="planning"
+              @keydown.enter.exact.prevent="runPlan()"
             />
-            <button
-              type="submit"
-              class="px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-45"
-              style="background: var(--gk-blue); color: #fff;"
-              :disabled="planning || !promptText.trim()"
-            >
-              {{ planning ? '分析中...' : '生成方案' }}
-            </button>
+            <div class="flex items-center justify-end">
+              <button
+                type="submit"
+                class="px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-45"
+                style="background: var(--gk-blue); color: #fff;"
+                :disabled="planning || !promptText.trim()"
+              >
+                {{ planning ? '分析中...' : '生成方案' }}
+              </button>
+            </div>
           </div>
 
           <div class="flex flex-wrap items-center gap-1.5">
@@ -391,7 +431,7 @@ onBeforeUnmount(() => {
               v-for="qp in quickPrompts"
               :key="qp"
               type="button"
-              class="px-2.5 py-1 rounded-full text-xs hover:bg-[var(--gk-hover)] cursor-pointer"
+              class="px-2.5 py-1 rounded-full text-xs text-left hover:bg-[var(--gk-hover)] cursor-pointer"
               style="background: var(--gk-inset); border: 1px solid var(--gk-border); color: var(--gk-muted);"
               :disabled="planning"
               @click="runPlan(qp)"
@@ -544,7 +584,7 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- TAB 2: PRE-COMMIT AI CODE REVIEW -->
-      <div v-else class="flex-1 overflow-y-auto p-5 space-y-4">
+      <div v-else class="flex-1 overflow-y-auto p-4 space-y-4">
         <div class="flex items-center justify-between gap-3">
           <div class="text-[13px]" style="color: var(--gk-muted);">
             审查当前已勾选的文件变更（自动跳过未勾选、锁文件与永不提交文件）。
@@ -634,6 +674,6 @@ onBeforeUnmount(() => {
           </div>
         </template>
       </div>
-    </div>
-  </div>
+    </aside>
+  </template>
 </template>

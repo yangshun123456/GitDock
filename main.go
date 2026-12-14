@@ -2,22 +2,72 @@ package main
 
 import (
 	"embed"
+	"os"
 	"runtime"
 
 	"gitdock/internal/env"
+	"gitdock/internal/ipc"
 	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/menu"
+	"github.com/wailsapp/wails/v2/pkg/menu/keys"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
+func buildDarwinMenu(app *App) *menu.Menu {
+	appMenu := menu.NewMenu()
+
+	// Custom application menu omitting Cmd+H ("Hide") so Cmd+H triggers Project Search.
+	gitDockMenu := appMenu.AddSubmenu("GitDock")
+	gitDockMenu.AddText("退出 GitDock", keys.CmdOrCtrl("q"), func(_ *menu.CallbackData) {
+		if app.ctx != nil {
+			wailsruntime.Quit(app.ctx)
+		}
+	})
+
+	appMenu.Append(menu.EditMenu())
+
+	navMenu := appMenu.AddSubmenu("查找")
+	navMenu.AddText("全项目搜索", keys.CmdOrCtrl("h"), func(_ *menu.CallbackData) {
+		if app.ctx != nil {
+			wailsruntime.EventsEmit(app.ctx, "shortcut:project-search")
+		}
+	})
+	navMenu.AddText("全项目搜索 (Ctrl+H)", keys.Control("h"), func(_ *menu.CallbackData) {
+		if app.ctx != nil {
+			wailsruntime.EventsEmit(app.ctx, "shortcut:project-search")
+		}
+	})
+	navMenu.AddText("复制相对路径", keys.Combo("c", keys.ControlKey, keys.OptionOrAltKey, keys.CmdOrCtrlKey), func(_ *menu.CallbackData) {
+		if app.ctx != nil {
+			wailsruntime.EventsEmit(app.ctx, "shortcut:copy-rel-path")
+		}
+	})
+
+	appMenu.Append(menu.WindowMenu())
+	return appMenu
+}
+
 func main() {
+	var initialOpen *ipc.OpenFileRequest
+	if req, ok := ipc.ParseOpenFileArgs(os.Args[1:]); ok {
+		if err := ipc.SendOpenFile(req); err == nil {
+			return
+		}
+		initialOpen = &req
+	}
+
 	env.HydrateLoginShellEnv()
 
 	app := NewApp()
+	if initialOpen != nil {
+		app.SetInitialOpenFile(*initialOpen)
+	}
 
 	opts := &options.App{
 		Title:     "GitDock",
@@ -42,6 +92,7 @@ func main() {
 	}
 
 	if runtime.GOOS == "darwin" {
+		opts.Menu = buildDarwinMenu(app)
 		opts.Mac = &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About: &mac.AboutInfo{

@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type ILink } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
+import * as api from '../api/wails'
 import { useTerminalStore } from '../stores/terminal'
 import { useWorkspaceStore } from '../stores/workspace'
+import { extractTerminalLinks } from '../utils/terminalLinks'
 
 const props = defineProps<{
   sessionId: string
@@ -67,6 +69,59 @@ onMounted(() => {
   fitAddon = new FitAddon()
   xterm.loadAddon(fitAddon)
   xterm.open(containerRef.value)
+
+  xterm.registerLinkProvider({
+    provideLinks(bufferLineNumber, callback) {
+      if (!xterm) {
+        callback(undefined)
+        return
+      }
+      const line = xterm.buffer.active.getLine(bufferLineNumber - 1)
+      if (!line) {
+        callback(undefined)
+        return
+      }
+      // Build exact text -> 1-based cell column map so CJK/wide chars align properly
+      let text = ''
+      const charToCol: number[] = []
+      const len = line.length
+      for (let x = 0; x < len; x++) {
+        const cell = line.getCell(x)
+        if (!cell) continue
+        const width = cell.getWidth()
+        if (width === 0) continue
+        const chars = cell.getChars() || ' '
+        for (let i = 0; i < chars.length; i++) {
+          charToCol.push(x + 1)
+        }
+        text += chars
+      }
+      const matches = extractTerminalLinks(text)
+      if (matches.length === 0) {
+        callback(undefined)
+        return
+      }
+      const links: ILink[] = matches.map((m) => {
+        const startX = charToCol[m.startIndex] ?? m.startIndex + 1
+        const endX = charToCol[m.endIndex - 1] ?? m.endIndex
+        return {
+          text: m.url,
+          range: {
+            start: { x: startX, y: bufferLineNumber },
+            end: { x: endX, y: bufferLineNumber }
+          },
+          decorations: {
+            pointerCursor: true,
+            underline: true
+          },
+          activate(_event, linkText) {
+            api.openExternalUrl(linkText)
+          }
+        }
+      })
+      callback(links)
+    }
+  })
 
   xterm.onData((data) => {
     void termStore.writeInput(props.sessionId, data)

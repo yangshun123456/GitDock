@@ -1,11 +1,12 @@
 import { defineStore } from 'pinia'
 import * as api from '../api/wails'
-import { isExternalFileKey, makeExternalFileKey, resolveRepoRelativeIfInside } from '../utils/externalFile'
+import { getExternalFilePath, isExternalFileKey, makeExternalFileKey, resolveRepoRelativeIfInside } from '../utils/externalFile'
 import type {
   AIConfig,
   ChangedFile,
   EnvInfo,
   FileDiffResult,
+  GitCommandLogEntry,
   OpResult,
   PullStrategy,
   RepoSnapshot,
@@ -17,6 +18,24 @@ export type SelectedNode =
   | { kind: 'commit'; hash: string }
   | { kind: 'stash'; ref: string }
 export type WorkspaceView = 'git' | 'code' | 'terminal' | 'conflict' | 'tools'
+
+export interface CodeLocation {
+  filePath: string
+  line: number
+  col: number
+}
+
+export interface PendingCodeJump {
+  filePath: string
+  line: number
+  col: number
+  endCol?: number
+  token: number
+}
+
+let nextCodeJumpToken = 1
+let nextTreeLocateToken = 1
+const MAX_CODE_NAV_HISTORY = 50
 
 export interface RepoTabState {
   repoPath: string
@@ -43,6 +62,9 @@ export interface RepoTabState {
   activeCodeFile: string | null
   loadedFiles: Record<string, TextFileContent>
   dirtyFiles: Record<string, string>
+  pendingCodeJump: PendingCodeJump | null
+  codeNavBack: CodeLocation[]
+  codeNavForward: CodeLocation[]
   commitSummary: string
   commitDesc: string
   amend: boolean
@@ -52,6 +74,8 @@ export interface RepoTabState {
   filteredAuthors: string[]
   searchQuery: string
   showHiddenFiles: boolean
+  selectedTreePath: string | null
+  lastPathSource: 'tree' | 'editor'
   lastSwitchMs: number
 }
 
@@ -82,6 +106,9 @@ function createEmptyTabState(repoPath: string): RepoTabState {
     activeCodeFile: null,
     loadedFiles: {},
     dirtyFiles: {},
+    pendingCodeJump: null,
+    codeNavBack: [],
+    codeNavForward: [],
     commitSummary: '',
     commitDesc: '',
     amend: false,
@@ -90,7 +117,9 @@ function createEmptyTabState(repoPath: string): RepoTabState {
     filteredRefs: [],
     filteredAuthors: [],
     searchQuery: '',
-    showHiddenFiles: false,
+    showHiddenFiles: true,
+    selectedTreePath: null,
+    lastPathSource: 'editor',
     lastSwitchMs: 0
   }
 }
@@ -133,7 +162,10 @@ export const useWorkspaceStore = defineStore('workspace', {
     autoFetching: false,
     lastAutoFetchAt: {} as Record<string, number>,
     fileTreeRevision: 0,
-    fileClipboard: null as { repoPath: string; relPath: string; isDir: boolean; mode: 'copy' | 'cut' } | null
+    pendingTreeLocate: null as { repoPath: string; relPath: string; token: number } | null,
+    fileClipboard: null as { repoPath: string; relPath: string; isDir: boolean; mode: 'copy' | 'cut' } | null,
+    gitLogs: [] as GitCommandLogEntry[],
+    gitLogOpen: false
   }),
 
   getters: {
@@ -197,8 +229,39 @@ export const useWorkspaceStore = defineStore('workspace', {
       const tab = state.repoTabs[repoPath]
       return tab ? Object.keys(tab.dirtyFiles).length > 0 : false
     },
+    canNavigateCodeBack(): boolean {
+      return Boolean(this.activeTab && this.activeTab.codeNavBack.length > 0)
+    },
+    canNavigateCodeForward(): boolean {
+      return Boolean(this.activeTab && this.activeTab.codeNavForward.length > 0)
+    },
     totalDirtyCount(state): number {
       return Object.values(state.repoTabs).reduce((acc, tab) => acc + Object.keys(tab.dirtyFiles).length, 0)
+    },
+    latestActionGitLog(state): GitCommandLogEntry | null {
+      const repo = state.activeRepoPath
+      for (let i = state.gitLogs.length - 1; i >= 0; i--) {
+        const item = state.gitLogs[i]
+        if (item.category === 'action' && (!repo || item.repoPath === repo)) {
+          return item
+        }
+      }
+      for (let i = state.gitLogs.length - 1; i >= 0; i--) {
+        if (state.gitLogs[i].category === 'action') {
+          return state.gitLogs[i]
+        }
+      }
+      return null
+    },
+    activeActionGitLogCount(state): number {
+      const repo = state.activeRepoPath
+      let count = 0
+      for (const item of state.gitLogs) {
+        if (item.category === 'action' && (!repo || item.repoPath === repo)) {
+          count++
+        }
+      }
+      return count
     }
   },
 
@@ -248,6 +311,45 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     clearNotice() {
       this.notice = null
+    },
+
+    appendGitLog(entry: GitCommandLogEntry) {
+      if (!entry || !entry.id) return
+      if (this.gitLogs.some((item) => item.id === entry.id)) return
+      this.gitLogs.push(entry)
+      if (this.gitLogs.length > 500) {
+        this.gitLogs.splice(0, this.gitLogs.length - 500)
+      }
+    },
+
+    async loadGitLogs() {
+      try {
+        const list = await api.getGitCommandLogs('')
+        if (Array.isArray(list)) {
+          for (const entry of list) {
+            this.appendGitLog(entry)
+          }
+        }
+      } catch {
+        // Ignore outside Wails runtime
+      }
+    },
+
+    async clearGitLogs(repoPath = '') {
+      try {
+        await api.clearGitCommandLogs(repoPath)
+      } catch {
+        // Ignore outside Wails runtime
+      }
+      if (!repoPath) {
+        this.gitLogs = []
+      } else {
+        this.gitLogs = this.gitLogs.filter((item) => item.repoPath !== repoPath)
+      }
+    },
+
+    toggleGitLog(force?: boolean) {
+      this.gitLogOpen = typeof force === 'boolean' ? force : !this.gitLogOpen
     },
 
     async initApp() {
@@ -497,6 +599,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     setActiveView(view: WorkspaceView) {
       const tab = this.activeTab
       if (!tab) return
+      const prevView = tab.activeView
       if (tab.activeView !== 'terminal') {
         tab.lastNonTerminalView = tab.activeView
       }
@@ -508,6 +611,15 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.leftTab = 'git'
       } else if (view === 'code') {
         this.leftTab = 'files'
+      }
+      if (prevView === 'terminal' && view !== 'terminal') {
+        if (view === 'code') {
+          this.bumpFileTree()
+          void this.syncOpenCodeFilesFromDisk(tab)
+          void this.refreshRepo(tab.repoPath, true)
+        } else {
+          void this.refreshRepo(tab.repoPath, true, { syncFiles: true })
+        }
       }
     },
 
@@ -544,7 +656,53 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
 
-    async refreshRepo(repoPath?: string, silent = false) {
+    async syncOpenCodeFilesFromDisk(tab: RepoTabState) {
+      const candidates = tab.openCodeFiles.filter((fp) => !isExternalFileKey(fp) && !(fp in tab.dirtyFiles))
+      if (candidates.length === 0) return
+      const missingFiles: string[] = []
+      await Promise.all(
+        candidates.map(async (fp) => {
+          try {
+            const next = await api.readTextFile(tab.repoPath, fp)
+            const prev = tab.loadedFiles[fp]
+            if (
+              !prev ||
+              prev.content !== next.content ||
+              prev.size !== next.size ||
+              prev.tooLarge !== next.tooLarge ||
+              prev.isBinary !== next.isBinary ||
+              prev.dataUrl !== next.dataUrl
+            ) {
+              tab.loadedFiles[fp] = next
+            }
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            if (/no such file|cannot find the (file|path)|not exist|enoent|不存在|目标是目录/i.test(msg)) {
+              missingFiles.push(fp)
+            }
+          }
+        })
+      )
+      if (missingFiles.length > 0) {
+        const missingSet = new Set(missingFiles)
+        const prevActive = tab.activeCodeFile
+        const prevIdx = prevActive ? tab.openCodeFiles.indexOf(prevActive) : -1
+        tab.openCodeFiles = tab.openCodeFiles.filter((fp) => !missingSet.has(fp))
+        for (const fp of missingFiles) {
+          delete tab.loadedFiles[fp]
+        }
+        if (prevActive && missingSet.has(prevActive)) {
+          if (tab.openCodeFiles.length === 0) {
+            tab.activeCodeFile = null
+          } else {
+            const nextIdx = prevIdx >= 0 ? Math.min(prevIdx, tab.openCodeFiles.length - 1) : tab.openCodeFiles.length - 1
+            tab.activeCodeFile = tab.openCodeFiles[Math.max(0, nextIdx)] || null
+          }
+        }
+      }
+    },
+
+    async refreshRepo(repoPath?: string, silent = false, options?: { syncFiles?: boolean }) {
       const targetPath = repoPath ?? this.activeRepoPath
       const tab = this.repoTabs[targetPath]
       if (!tab) return
@@ -588,6 +746,12 @@ export const useWorkspaceStore = defineStore('workspace', {
         }
         if (tab.activeView === 'git' && tab.openedFile && tab.fileViewTab === 'diff' && !tab.fileEditing) {
           await this.reloadCurrentDiff(tab)
+        }
+        if (options?.syncFiles) {
+          if (targetPath === this.activeRepoPath) {
+            this.bumpFileTree()
+          }
+          await this.syncOpenCodeFilesFromDisk(tab)
         }
       } catch (err) {
         tab.error = err instanceof Error ? err.message : String(err)
@@ -779,6 +943,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         tab.activeCodeFile = filePath
         tab.activeView = 'code'
         tab.lastNonTerminalView = 'code'
+        tab.lastPathSource = 'editor'
         this.leftTab = 'files'
       } catch (err) {
         this.showNotice({
@@ -794,6 +959,198 @@ export const useWorkspaceStore = defineStore('workspace', {
       tab.activeCodeFile = filePath
       tab.activeView = 'code'
       tab.lastNonTerminalView = 'code'
+      tab.lastPathSource = 'editor'
+    },
+
+    selectTreePath(relPath: string | null) {
+      const tab = this.activeTab
+      if (!tab) return
+      tab.selectedTreePath = relPath
+      tab.lastPathSource = 'tree'
+    },
+
+    markEditorPathFocus() {
+      const tab = this.activeTab
+      if (!tab) return
+      tab.lastPathSource = 'editor'
+    },
+
+    resolveCopyRelativePath(): string | null {
+      const tab = this.activeTab
+      if (!tab) return null
+      if (tab.activeView === 'conflict' && tab.activeConflictFile) {
+        return tab.activeConflictFile
+      }
+      if (tab.activeView === 'git') {
+        if (tab.openedFile) return tab.openedFile
+        if (tab.selectedTreePath) return tab.selectedTreePath
+        return null
+      }
+      if (tab.lastPathSource === 'tree' && tab.selectedTreePath) {
+        return tab.selectedTreePath
+      }
+      if (tab.activeCodeFile) {
+        return isExternalFileKey(tab.activeCodeFile) ? getExternalFilePath(tab.activeCodeFile) : tab.activeCodeFile
+      }
+      if (tab.selectedTreePath) {
+        return tab.selectedTreePath
+      }
+      if (tab.openedFile) {
+        return tab.openedFile
+      }
+      return null
+    },
+
+    locateFileInTree(relPath?: string): boolean {
+      const tab = this.activeTab
+      if (!tab) return false
+      const rawTarget =
+        relPath ??
+        (tab.activeView === 'code'
+          ? tab.activeCodeFile
+          : tab.activeView === 'git'
+            ? tab.openedFile
+            : tab.activeView === 'conflict'
+              ? tab.activeConflictFile
+              : tab.activeCodeFile || tab.openedFile)
+      if (!rawTarget) {
+        this.showNotice({ type: 'info', message: '当前没有已打开的工程文件可定位' })
+        return false
+      }
+      if (isExternalFileKey(rawTarget)) {
+        this.showNotice({ type: 'info', message: '外部预览文件不属于当前工程目录，无法在项目树中定位' })
+        return false
+      }
+      const normalized = rawTarget.replace(/\\/g, '/').replace(/^\/+/, '')
+      if (!normalized) return false
+      if (tab.activeView === 'terminal' || tab.activeView === 'tools' || tab.activeView === 'conflict') {
+        tab.activeView = 'code'
+        tab.lastNonTerminalView = 'code'
+      }
+      this.leftCollapsed = false
+      this.leftTab = 'files'
+      if (normalized.split('/').some((seg) => seg.startsWith('.'))) {
+        tab.showHiddenFiles = true
+      }
+      tab.selectedTreePath = normalized
+      tab.lastPathSource = 'tree'
+      this.pendingTreeLocate = {
+        repoPath: tab.repoPath,
+        relPath: normalized,
+        token: nextTreeLocateToken++
+      }
+      return true
+    },
+
+    clearPendingTreeLocate(token: number) {
+      if (this.pendingTreeLocate && this.pendingTreeLocate.token === token) {
+        this.pendingTreeLocate = null
+      }
+    },
+
+    async openCodeTabAt(
+      filePath: string,
+      line: number,
+      col = 1,
+      endCol?: number,
+      fromLoc?: CodeLocation
+    ) {
+      const tab = this.activeTab
+      if (!tab || !filePath) return
+
+      if (fromLoc && fromLoc.filePath) {
+        const prevTop = tab.codeNavBack[tab.codeNavBack.length - 1]
+        const sameAsTop =
+          prevTop &&
+          prevTop.filePath === fromLoc.filePath &&
+          prevTop.line === fromLoc.line &&
+          prevTop.col === fromLoc.col
+        if (!sameAsTop) {
+          tab.codeNavBack.push({ ...fromLoc })
+          if (tab.codeNavBack.length > MAX_CODE_NAV_HISTORY) {
+            tab.codeNavBack.shift()
+          }
+        }
+        tab.codeNavForward = []
+      }
+
+      if (isExternalFileKey(filePath)) {
+        if (tab.openCodeFiles.includes(filePath)) {
+          this.selectCodeTab(filePath)
+        } else {
+          return
+        }
+      } else if (tab.activeCodeFile === filePath && tab.activeView === 'code' && tab.loadedFiles[filePath]) {
+        // Same already-loaded file: no need to re-read from disk
+      } else {
+        await this.openCodeTab(filePath)
+      }
+
+      tab.pendingCodeJump = {
+        filePath,
+        line: Math.max(1, line),
+        col: Math.max(1, col),
+        endCol,
+        token: nextCodeJumpToken++
+      }
+    },
+
+    async navigateCodeBack(currentLoc?: CodeLocation) {
+      const tab = this.activeTab
+      if (!tab || tab.codeNavBack.length === 0) return
+      const target = tab.codeNavBack.pop()!
+      if (currentLoc && currentLoc.filePath) {
+        tab.codeNavForward.push({ ...currentLoc })
+        if (tab.codeNavForward.length > MAX_CODE_NAV_HISTORY) {
+          tab.codeNavForward.shift()
+        }
+      }
+      if (isExternalFileKey(target.filePath)) {
+        if (tab.openCodeFiles.includes(target.filePath)) {
+          this.selectCodeTab(target.filePath)
+        }
+      } else if (!(tab.activeCodeFile === target.filePath && tab.activeView === 'code' && tab.loadedFiles[target.filePath])) {
+        await this.openCodeTab(target.filePath)
+      }
+      tab.pendingCodeJump = {
+        filePath: target.filePath,
+        line: Math.max(1, target.line),
+        col: Math.max(1, target.col),
+        token: nextCodeJumpToken++
+      }
+    },
+
+    async navigateCodeForward(currentLoc?: CodeLocation) {
+      const tab = this.activeTab
+      if (!tab || tab.codeNavForward.length === 0) return
+      const target = tab.codeNavForward.pop()!
+      if (currentLoc && currentLoc.filePath) {
+        tab.codeNavBack.push({ ...currentLoc })
+        if (tab.codeNavBack.length > MAX_CODE_NAV_HISTORY) {
+          tab.codeNavBack.shift()
+        }
+      }
+      if (isExternalFileKey(target.filePath)) {
+        if (tab.openCodeFiles.includes(target.filePath)) {
+          this.selectCodeTab(target.filePath)
+        }
+      } else if (!(tab.activeCodeFile === target.filePath && tab.activeView === 'code' && tab.loadedFiles[target.filePath])) {
+        await this.openCodeTab(target.filePath)
+      }
+      tab.pendingCodeJump = {
+        filePath: target.filePath,
+        line: Math.max(1, target.line),
+        col: Math.max(1, target.col),
+        token: nextCodeJumpToken++
+      }
+    },
+
+    clearPendingCodeJump(token: number) {
+      const tab = this.activeTab
+      if (!tab || !tab.pendingCodeJump) return
+      if (tab.pendingCodeJump.token === token) {
+        tab.pendingCodeJump = null
+      }
     },
 
     closeCodeTab(filePath: string) {
@@ -863,6 +1220,68 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
     },
 
+    async openExternalLocation(absPath: string, line = 1, col = 1) {
+      const trimmed = absPath.trim()
+      if (!trimmed) return
+      const targetLine = Math.max(1, line || 1)
+      const targetCol = Math.max(1, col || 1)
+
+      // 1. Prefer an already-open repo containing this file (longest prefix wins for nested repos)
+      let matchedRepo = ''
+      let matchedRel = ''
+      for (const rp of this.openRepos) {
+        const rel = resolveRepoRelativeIfInside(rp, trimmed)
+        if (rel && rp.length > matchedRepo.length) {
+          matchedRepo = rp
+          matchedRel = rel
+        }
+      }
+
+      if (matchedRepo && matchedRel) {
+        if (this.activeRepoPath !== matchedRepo) {
+          await this.switchRepo(matchedRepo)
+        }
+        await this.openCodeTabAt(matchedRel, targetLine, targetCol)
+        if (!this.leftCollapsed) {
+          this.locateFileInTree(matchedRel)
+        }
+        return
+      }
+
+      // 2. Otherwise check if the file belongs to a Git repository on disk and auto-open it
+      const parentDir = trimmed.replace(/[/\\][^/\\]+$/, '')
+      if (parentDir && parentDir !== trimmed) {
+        try {
+          const root = await api.validateRepoRoot(parentDir)
+          const rel = root ? resolveRepoRelativeIfInside(root, trimmed) : null
+          if (root && rel) {
+            await this.openRepo(root)
+            await this.openCodeTabAt(rel, targetLine, targetCol)
+            if (!this.leftCollapsed) {
+              this.locateFileInTree(rel)
+            }
+            return
+          }
+        } catch {
+          // Not inside a git repo; fall through to external read-only preview
+        }
+      }
+
+      // 3. Fallback: open as external preview in the active workspace and jump to line/col
+      if (this.activeTab) {
+        await this.openExternalFile(trimmed)
+        const key = this.activeTab.activeCodeFile
+        if (key) {
+          this.activeTab.pendingCodeJump = {
+            filePath: key,
+            line: targetLine,
+            col: targetCol,
+            token: nextCodeJumpToken++
+          }
+        }
+      }
+    },
+
     openExternalMemoryFile(name: string, meta: TextFileContent) {
       const tab = this.activeTab
       if (!tab) return
@@ -896,6 +1315,9 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (this.fileClipboard && this.fileClipboard.repoPath === tab.repoPath && isAffected(this.fileClipboard.relPath)) {
         this.fileClipboard = null
       }
+      if (tab.selectedTreePath && isAffected(tab.selectedTreePath)) {
+        tab.selectedTreePath = null
+      }
     },
 
     handleRenamedTreePath(oldRelPath: string, newRelPath: string) {
@@ -911,6 +1333,9 @@ export const useWorkspaceStore = defineStore('workspace', {
       tab.openCodeFiles = tab.openCodeFiles.map(remap)
       if (tab.activeCodeFile) {
         tab.activeCodeFile = remap(tab.activeCodeFile)
+      }
+      if (tab.selectedTreePath) {
+        tab.selectedTreePath = remap(tab.selectedTreePath)
       }
       const nextDirty: Record<string, string> = {}
       for (const [k, v] of Object.entries(tab.dirtyFiles)) {
@@ -1042,7 +1467,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.busyOp = true
       try {
         const res = await opFn(tab.repoPath)
-        await this.refreshRepo(tab.repoPath, true)
+        await this.refreshRepo(tab.repoPath, true, { syncFiles: true })
         if (res.success) {
           options?.onAfterSuccess?.()
           this.showNotice({ type: 'success', message: res.message })

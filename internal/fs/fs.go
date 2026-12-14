@@ -153,6 +153,9 @@ func ListDirectory(repoPath, relPath string, showHidden bool) ([]FileEntry, erro
 		if entry.IsDir() && ignoredDirs[name] {
 			continue
 		}
+		if name == ".DS_Store" {
+			continue
+		}
 		if !showHidden && strings.HasPrefix(name, ".") {
 			continue
 		}

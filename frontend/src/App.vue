@@ -4,7 +4,7 @@ import * as api from './api/wails'
 import type { CommitNode, MergePreview, PushPreview, PushProgressEvent, RepoBrief } from './api/wails'
 import { useWorkspaceStore } from './stores/workspace'
 import { useTerminalStore } from './stores/terminal'
-import { isModPressed, modKeyLabel } from './utils/platform'
+import { isCopyRelPathShortcut, isModPressed, isProjectSearchShortcut, modKeyLabel } from './utils/platform'
 
 import TopRepoTabs from './components/TopRepoTabs.vue'
 import MainToolbar from './components/MainToolbar.vue'
@@ -22,11 +22,15 @@ import SettingsPage, { type SettingsTab } from './components/SettingsPage.vue'
 import AiAssistantModal from './components/AiAssistantModal.vue'
 import ToolsModal from './components/ToolsModal.vue'
 import CloneRepoModal from './components/CloneRepoModal.vue'
+import ProjectSearchModal from './components/ProjectSearchModal.vue'
+import GitLogDrawer from './components/GitLogDrawer.vue'
 
 const ws = useWorkspaceStore()
 const term = useTerminalStore()
 
 const paletteOpen = ref(false)
+const projectSearchOpen = ref(false)
+const projectSearchInitialQuery = ref('')
 const createBranchOpen = ref(false)
 const createStashOpen = ref(false)
 const settingsOpen = ref(false)
@@ -87,6 +91,23 @@ function openCloneModal() {
 function openAIAssistantModal(mode: 'assistant' | 'review' = 'assistant') {
   aiModalMode.value = mode
   aiModalOpen.value = true
+}
+
+function toggleAIAssistantDrawer() {
+  if (aiModalOpen.value) {
+    aiModalOpen.value = false
+  } else {
+    openAIAssistantModal('assistant')
+  }
+}
+
+function toggleRightCommitPanel() {
+  if (aiModalOpen.value) {
+    aiModalOpen.value = false
+    ws.rightVisible = true
+  } else {
+    ws.rightVisible = !ws.rightVisible
+  }
 }
 
 function analyzeNoticeWithAI() {
@@ -268,13 +289,52 @@ function onWindowFocus() {
   if (now - lastFocusRefresh < 1500) return
   lastFocusRefresh = now
   if (ws.activeRepoPath) {
-    void ws.refreshRepo(ws.activeRepoPath, true)
+    void ws.refreshRepo(ws.activeRepoPath, true, { syncFiles: true })
+  }
+}
+
+let lastProjectSearchTriggerAt = 0
+function openProjectSearch() {
+  const now = Date.now()
+  if (now - lastProjectSearchTriggerAt < 150) return
+  lastProjectSearchTriggerAt = now
+  if (!ws.activeRepoPath) {
+    ws.showNotice({ type: 'info', message: '请先打开一个项目仓库再使用全项目搜索' })
+    return
+  }
+  const sel = typeof window !== 'undefined' ? window.getSelection()?.toString().trim() || '' : ''
+  projectSearchInitialQuery.value = sel && !sel.includes('\n') && sel.length <= 120 ? sel : ''
+  paletteOpen.value = false
+  projectSearchOpen.value = true
+}
+
+let lastCopyRelPathTriggerAt = 0
+async function copyActiveRelativePath() {
+  const now = Date.now()
+  if (now - lastCopyRelPathTriggerAt < 150) return
+  lastCopyRelPathTriggerAt = now
+  const relPath = ws.resolveCopyRelativePath()
+  if (!relPath) {
+    ws.showNotice({ type: 'info', message: '当前没有可复制相对路径的文件或目录' })
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(relPath)
+    ws.showNotice({ type: 'info', message: `已复制相对路径：${relPath}` })
+  } catch {
+    ws.showNotice({ type: 'warning', message: `复制失败，请手动复制：${relPath}` })
   }
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
   const hostOS = ws.envInfo?.os
-  if (isModPressed(e, hostOS) && e.key.toLowerCase() === 'p') {
+  if (isCopyRelPathShortcut(e, hostOS)) {
+    e.preventDefault()
+    void copyActiveRelativePath()
+  } else if (isProjectSearchShortcut(e, hostOS)) {
+    e.preventDefault()
+    openProjectSearch()
+  } else if (isModPressed(e, hostOS) && e.key.toLowerCase() === 'p') {
     e.preventDefault()
     paletteOpen.value = !paletteOpen.value
   } else if (isModPressed(e, hostOS) && e.key.toLowerCase() === 's') {
@@ -296,6 +356,10 @@ let autoFetchTimer: ReturnType<typeof setInterval> | null = null
 let repoSwitchFetchTimer: ReturnType<typeof setTimeout> | null = null
 let offPushProgress: (() => void) | null = null
 let offNativeFileDrop: (() => void) | null = null
+let offProjectSearchShortcut: (() => void) | null = null
+let offCopyRelPathShortcut: (() => void) | null = null
+let offGitCommandLog: (() => void) | null = null
+let offOpenFileLocation: (() => void) | null = null
 const AUTO_FETCH_INTERVAL_MS = 15 * 60 * 1000
 
 watch(
@@ -319,7 +383,7 @@ onMounted(async () => {
   if (ws.openRepos.length === 0) {
     await loadWelcomeScan()
   }
-  window.addEventListener('keydown', onGlobalKeydown)
+  window.addEventListener('keydown', onGlobalKeydown, true)
   window.addEventListener('focus', onWindowFocus)
   offPushProgress = api.onPushProgress((ev) => {
     if (previewState.executing && previewState.kind === 'push' && ev.repoPath === ws.activeRepoPath) {
@@ -332,13 +396,35 @@ onMounted(async () => {
     ;(window as unknown as { __gitdockLastNativeDropAt?: number }).__gitdockLastNativeDropAt = Date.now()
     void handleNativeDroppedPaths(x, y, paths)
   })
+  offProjectSearchShortcut = api.onShortcutEvent('shortcut:project-search', () => {
+    openProjectSearch()
+  })
+  offCopyRelPathShortcut = api.onShortcutEvent('shortcut:copy-rel-path', () => {
+    void copyActiveRelativePath()
+  })
+  offGitCommandLog = api.onGitCommandLog((entry) => {
+    ws.appendGitLog(entry)
+  })
+  offOpenFileLocation = api.onOpenFileLocation((req) => {
+    if (!req?.filePath) return
+    settingsOpen.value = false
+    paletteOpen.value = false
+    projectSearchOpen.value = false
+    void api.consumePendingOpenFile().catch(() => null)
+    void ws.openExternalLocation(req.filePath, req.line, req.col)
+  })
+  void ws.loadGitLogs()
+  const initialOpen = await api.consumePendingOpenFile().catch(() => null)
+  if (initialOpen?.filePath) {
+    await ws.openExternalLocation(initialOpen.filePath, initialOpen.line, initialOpen.col)
+  }
   autoFetchTimer = setInterval(() => {
     void ws.checkRemoteUpdatesSilent(undefined, true)
   }, AUTO_FETCH_INTERVAL_MS)
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onGlobalKeydown)
+  window.removeEventListener('keydown', onGlobalKeydown, true)
   window.removeEventListener('focus', onWindowFocus)
   if (autoFetchTimer) {
     clearInterval(autoFetchTimer)
@@ -355,6 +441,22 @@ onBeforeUnmount(() => {
   if (offNativeFileDrop) {
     offNativeFileDrop()
     offNativeFileDrop = null
+  }
+  if (offProjectSearchShortcut) {
+    offProjectSearchShortcut()
+    offProjectSearchShortcut = null
+  }
+  if (offCopyRelPathShortcut) {
+    offCopyRelPathShortcut()
+    offCopyRelPathShortcut = null
+  }
+  if (offGitCommandLog) {
+    offGitCommandLog()
+    offGitCommandLog = null
+  }
+  if (offOpenFileLocation) {
+    offOpenFileLocation()
+    offOpenFileLocation = null
   }
   stopPanelResize()
 })
@@ -934,12 +1036,14 @@ async function runSuggestedAuthCommand() {
     <!-- 3. Active Multi-Repo Workbench -->
     <div v-else v-show="!settingsOpen" class="flex-1 flex flex-col min-h-0 overflow-hidden">
       <MainToolbar
+        :ai-open="aiModalOpen"
         @open-palette="paletteOpen = true"
         @open-create-branch="openCreateBranchModal('')"
         @open-create-stash="openCreateStashModal"
         @request-soft-undo="requestSoftUndo"
         @request-push="openPushPreview('')"
-        @open-ai-assistant="openAIAssistantModal('assistant')"
+        @open-ai-assistant="toggleAIAssistantDrawer"
+        @toggle-right-panel="toggleRightCommitPanel"
       />
 
       <!-- Persistent Global Conflict Bar (visible whenever repository is in merge/rebase/cherry-pick conflict) -->
@@ -1063,10 +1167,11 @@ async function runSuggestedAuthCommand() {
         >{{ ws.notice.rawDetail }}</pre>
       </div>
 
-      <!-- Main Body: Full-Screen Terminal OR Full-Screen Conflict Resolver OR (Left + Center + Optional Right Git Panel) -->
-      <div class="flex-1 flex flex-col min-h-0 overflow-hidden relative">
-        <!-- Full-Screen Keep-Alive Terminal View -->
-        <TerminalDrawer />
+      <!-- Main Body: Workspace + Optional Docked Right AI Drawer -->
+      <div class="flex-1 flex min-h-0 overflow-hidden relative">
+        <div class="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden relative">
+          <!-- Full-Screen Keep-Alive Terminal View -->
+          <TerminalDrawer />
 
         <!-- Full-Screen Keep-Alive Developer Tools View -->
         <ToolsModal :open="activeView === 'tools'" @close="ws.toggleToolsView()" />
@@ -1119,8 +1224,8 @@ async function runSuggestedAuthCommand() {
             />
           </main>
 
-          <!-- Right Git Panel: ONLY shown in Git view -->
-          <template v-if="ws.rightVisible && activeView === 'git'">
+          <!-- Right Git Panel: ONLY shown in Git view when AI drawer is closed -->
+          <template v-if="ws.rightVisible && activeView === 'git' && !aiModalOpen">
             <div
               class="w-1.5 -mx-0.5 z-10 shrink-0 cursor-col-resize transition-colors select-none hover:bg-[var(--gk-blue)]/40"
               :style="draggingPanelSide === 'right' ? { background: 'rgba(76, 139, 245, 0.55)' } : undefined"
@@ -1139,29 +1244,87 @@ async function runSuggestedAuthCommand() {
             />
           </template>
         </div>
+        </div>
+
+        <!-- Docked Right-Side AI Assistant Drawer -->
+        <AiAssistantModal
+          :open="aiModalOpen"
+          :initial-mode="aiModalMode"
+          :initial-prompt="aiModalInitialPrompt"
+          :auto-run-nonce="aiModalAutoRunNonce"
+          @close="aiModalOpen = false"
+          @open-ai-settings="openSettingsPage('ai')"
+        />
       </div>
     </div>
 
+    <!-- Collapsible Bottom Git Command Log Drawer -->
+    <GitLogDrawer />
+
     <!-- Bottom Status Footer -->
     <footer
-      class="h-7 px-3.5 border-t flex items-center justify-between text-xs shrink-0 select-none"
+      class="h-7 px-3.5 border-t flex items-center justify-between text-xs shrink-0 select-none gap-3"
       style="background: var(--gk-tabbar); border-color: var(--gk-border); color: var(--gk-muted);"
     >
       <div class="flex items-center gap-2.5 min-w-0">
-        <span class="font-mono-code truncate">{{ ws.activeRepoPath || '未选择仓库' }}</span>
-        <template v-if="tab?.lastSwitchMs">
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 transition-colors"
+          :style="
+            ws.gitLogOpen
+              ? 'background: rgba(63,182,198,0.18); color: var(--gk-teal); font-weight: 600;'
+              : 'color: var(--gk-text);'
+          "
+          title="展开/收起 Git 命令执行日志"
+          @click="ws.toggleGitLog()"
+        >
+          <span
+            class="w-1.5 h-1.5 rounded-full shrink-0"
+            :style="{
+              background: !ws.latestActionGitLog
+                ? 'var(--gk-dim)'
+                : ws.latestActionGitLog.success
+                  ? '#3fb950'
+                  : 'var(--gk-red)'
+            }"
+          />
+          <span>Git 日志</span>
+          <span
+            v-if="ws.activeActionGitLogCount > 0"
+            class="font-mono-code text-[10px] px-1 rounded"
+            style="background: var(--gk-inset); color: var(--gk-teal);"
+          >
+            {{ ws.activeActionGitLogCount }}
+          </span>
+        </button>
+        <span
+          v-if="ws.latestActionGitLog"
+          class="font-mono-code text-[11px] truncate max-w-[300px] cursor-pointer hover:underline"
+          :style="{ color: ws.latestActionGitLog.success ? 'var(--gk-muted)' : 'var(--gk-red)' }"
+          :title="`${ws.latestActionGitLog.command} (${ws.latestActionGitLog.durationMs}ms)`"
+          @click="ws.toggleGitLog(true)"
+        >
+          {{ ws.latestActionGitLog.command }}
+        </span>
+        <span v-else class="font-mono-code truncate">{{ ws.activeRepoPath || '未选择仓库' }}</span>
+        <template v-if="tab?.lastSwitchMs && !ws.latestActionGitLog">
           <span>·</span>
           <span class="font-mono-code" style="color: var(--gk-teal);">切仓耗时 {{ tab.lastSwitchMs }}ms</span>
         </template>
       </div>
       <div class="flex items-center gap-3 shrink-0 font-mono-code">
-        <span>快切 {{ mod }}+P · 保存 {{ mod }}+S · 左栏 {{ mod }}+J · 终端 Ctrl+`</span>
+        <span>快切 {{ mod }}+P · 全项目搜索 {{ mod }}+H · 保存 {{ mod }}+S · 左栏 {{ mod }}+J · 终端 Ctrl+`</span>
         <span v-if="ws.envInfo?.gitVersion">Git {{ ws.envInfo.gitVersion }}</span>
       </div>
     </footer>
 
     <!-- Modals -->
     <QuickSwitchModal :open="paletteOpen" @close="paletteOpen = false" @open-clone="openCloneModal" />
+    <ProjectSearchModal
+      :open="projectSearchOpen"
+      :initial-query="projectSearchInitialQuery"
+      @close="projectSearchOpen = false"
+    />
 
     <div
       v-if="createBranchOpen"
@@ -1578,15 +1741,6 @@ async function runSuggestedAuthCommand() {
       @confirm="confirmPreviewAction"
       @change-remote="openPushPreview"
       @update-merge-no-ff="previewState.mergeNoFF = $event"
-    />
-
-    <AiAssistantModal
-      :open="aiModalOpen"
-      :initial-mode="aiModalMode"
-      :initial-prompt="aiModalInitialPrompt"
-      :auto-run-nonce="aiModalAutoRunNonce"
-      @close="aiModalOpen = false"
-      @open-ai-settings="openSettingsPage('ai')"
     />
 
     <CloneRepoModal :open="cloneModalOpen" @close="cloneModalOpen = false" />
