@@ -94,8 +94,6 @@ export function GetRepoSnapshot(arg1:string,arg2:git.GraphFilter):Promise<git.Re
 
 export function GetStashFiles(arg1:string,arg2:string):Promise<Array<git.ChangedFile>>;
 
-export function GetSystemClipboardChangeCount():Promise<string>;
-
 export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;

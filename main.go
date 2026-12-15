@@ -28,8 +28,8 @@ func buildDarwinMenu(app *App) *menu.Menu {
 	// Custom application menu omitting Cmd+H ("Hide") so Cmd+H triggers Project Search.
 	gitDockMenu := appMenu.AddSubmenu("GitDock")
 	gitDockMenu.AddText("退出 GitDock", keys.CmdOrCtrl("q"), func(_ *menu.CallbackData) {
-		if app.ctx != nil {
-			wailsruntime.Quit(app.ctx)
+		if ctx := app.getCtx(); ctx != nil {
+			wailsruntime.Quit(ctx)
 		}
 	})
 
@@ -37,19 +37,13 @@ func buildDarwinMenu(app *App) *menu.Menu {
 
 	navMenu := appMenu.AddSubmenu("查找")
 	navMenu.AddText("全项目搜索", keys.CmdOrCtrl("h"), func(_ *menu.CallbackData) {
-		if app.ctx != nil {
-			wailsruntime.EventsEmit(app.ctx, "shortcut:project-search")
-		}
+		app.emitEvent("shortcut:project-search")
 	})
 	navMenu.AddText("全项目搜索 (Ctrl+H)", keys.Control("h"), func(_ *menu.CallbackData) {
-		if app.ctx != nil {
-			wailsruntime.EventsEmit(app.ctx, "shortcut:project-search")
-		}
+		app.emitEvent("shortcut:project-search")
 	})
 	navMenu.AddText("复制相对路径", keys.Combo("c", keys.ControlKey, keys.OptionOrAltKey, keys.CmdOrCtrlKey), func(_ *menu.CallbackData) {
-		if app.ctx != nil {
-			wailsruntime.EventsEmit(app.ctx, "shortcut:copy-rel-path")
-		}
+		app.emitEvent("shortcut:copy-rel-path")
 	})
 
 	appMenu.Append(menu.WindowMenu())
@@ -80,8 +74,8 @@ func main() {
 		if app.proxyMgr != nil {
 			app.proxyMgr.Shutdown()
 		}
-		if app.ctx != nil {
-			wailsruntime.Quit(app.ctx)
+		if ctx := app.getCtx(); ctx != nil {
+			wailsruntime.Quit(ctx)
 			select {
 			case <-sigCh:
 			case <-time.After(1500 * time.Millisecond):

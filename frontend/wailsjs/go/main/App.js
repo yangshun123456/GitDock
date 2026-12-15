@@ -170,10 +170,6 @@ export function GetStashFiles(arg1, arg2) {
   return window['go']['main']['App']['GetStashFiles'](arg1, arg2);
 }
 
-export function GetSystemClipboardChangeCount() {
-  return window['go']['main']['App']['GetSystemClipboardChangeCount']();
-}
-
 export function ImportExternalPaths(arg1, arg2, arg3) {
   return window['go']['main']['App']['ImportExternalPaths'](arg1, arg2, arg3);
 }

@@ -34,15 +34,35 @@ type EnvInfo struct {
 
 // App exposes Go backend operations to the Wails frontend.
 type App struct {
+	ctxMu              sync.RWMutex
 	ctx                context.Context
 	store              *state.Store
 	termMgr            *terminal.Manager
 	ipcSrv             *ipc.Server
 	proxyMgr           *proxy.Manager
+	proxyInitErr       string
 	proxyRecoveredMu   sync.Mutex
 	proxyRecoveredNote string
 	pendingMu          sync.Mutex
 	pendingOpen        *ipc.OpenFileRequest
+}
+
+func (a *App) setCtx(ctx context.Context) {
+	a.ctxMu.Lock()
+	a.ctx = ctx
+	a.ctxMu.Unlock()
+}
+
+func (a *App) getCtx() context.Context {
+	a.ctxMu.RLock()
+	defer a.ctxMu.RUnlock()
+	return a.ctx
+}
+
+func (a *App) emitEvent(eventName string, data ...interface{}) {
+	if ctx := a.getCtx(); ctx != nil {
+		wailsruntime.EventsEmit(ctx, eventName, data...)
+	}
 }
 
 // NewApp constructs the root Wails application controller.
@@ -56,20 +76,14 @@ func NewApp() *App {
 	}
 	a.termMgr = terminal.NewManager(
 		func(ev terminal.OutputEvent) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "terminal:output", ev)
-			}
+			a.emitEvent("terminal:output", ev)
 		},
 		func(ev terminal.ExitEvent) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "terminal:exit", ev)
-			}
+			a.emitEvent("terminal:exit", ev)
 		},
 	)
 	git.SetCommandLogListener(func(entry git.CommandLogEntry) {
-		if a.ctx != nil {
-			wailsruntime.EventsEmit(a.ctx, "git:command-log", entry)
-		}
+		a.emitEvent("git:command-log", entry)
 	})
 	proxyDir, pErr := proxy.DefaultProxyDir()
 	if pErr != nil {
@@ -77,44 +91,33 @@ func NewApp() *App {
 	}
 	if pm, pmErr := proxy.NewManager(proxyDir, proxy.ManagerCallbacks{
 		OnEntriesBatch: func(entries []proxy.EntrySummary) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:entries-batch", entries)
-			}
+			a.emitEvent("proxy:entries-batch", entries)
 		},
 		OnStatusChanged: func(status proxy.ProxyStatus) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:status-changed", status)
-			}
+			a.emitEvent("proxy:status-changed", status)
 		},
 		OnBreakpointHit: func(item proxy.BreakpointItem) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:breakpoint-hit", item)
-			}
+			a.emitEvent("proxy:breakpoint-hit", item)
 		},
 		OnBreakpointResolved: func(id string) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:breakpoint-resolved", id)
-			}
+			a.emitEvent("proxy:breakpoint-resolved", id)
 		},
 		OnWSFrame: func(entryID string, frame proxy.WSFrame) {
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:ws-frame", map[string]any{
-					"entryId": entryID,
-					"frame":   frame,
-				})
-			}
+			a.emitEvent("proxy:ws-frame", map[string]any{
+				"entryId": entryID,
+				"frame":   frame,
+			})
 		},
 		OnSysProxyRecovered: func(message string) {
 			a.proxyRecoveredMu.Lock()
 			a.proxyRecoveredNote = message
 			a.proxyRecoveredMu.Unlock()
-			if a.ctx != nil {
-				wailsruntime.EventsEmit(a.ctx, "proxy:sysproxy-recovered", message)
-			}
+			a.emitEvent("proxy:sysproxy-recovered", message)
 		},
 	}); pmErr == nil {
 		a.proxyMgr = pm
 	} else {
+		a.proxyInitErr = pmErr.Error()
 		println("Proxy init error:", pmErr.Error())
 	}
 	return a
@@ -162,11 +165,12 @@ func findMacAppBundlePath() string {
 }
 
 func (a *App) activateMainWindow() {
-	if a.ctx == nil {
+	ctx := a.getCtx()
+	if ctx == nil {
 		return
 	}
-	wailsruntime.WindowUnminimise(a.ctx)
-	wailsruntime.WindowShow(a.ctx)
+	wailsruntime.WindowUnminimise(ctx)
+	wailsruntime.WindowShow(ctx)
 	if goruntime.GOOS == "darwin" {
 		if bundle := findMacAppBundlePath(); bundle != "" {
 			_ = exec.Command("open", "-a", bundle).Start()
@@ -177,13 +181,11 @@ func (a *App) activateMainWindow() {
 func (a *App) handleExternalOpenFile(req ipc.OpenFileRequest) {
 	a.SetInitialOpenFile(req)
 	a.activateMainWindow()
-	if a.ctx != nil {
-		wailsruntime.EventsEmit(a.ctx, "app:open-file-location", req)
-	}
+	a.emitEvent("app:open-file-location", req)
 }
 
 func (a *App) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.setCtx(ctx)
 	if a.proxyMgr != nil {
 		a.proxyMgr.StartupRecover()
 	}
@@ -211,7 +213,7 @@ func (a *App) shutdown(ctx context.Context) {
 
 // GetEnvironmentInfo returns host OS, git CLI status, available shells, and default workspace root.
 func (a *App) GetEnvironmentInfo() EnvInfo {
-	ver, err := git.DetectGitVersion(a.ctx)
+	ver, err := git.DetectGitVersion(a.getCtx())
 	gitErr := ""
 	if err != nil {
 		gitErr = "未检测到可用的 git 命令行工具，请先安装 Git (>= 2.25) 并重启应用"
@@ -248,7 +250,7 @@ func (a *App) SaveAppState(st state.AppState) error {
 
 // PickRepoDirectory opens a native directory chooser and validates the Git repository root.
 func (a *App) PickRepoDirectory() (string, error) {
-	dir, err := wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	dir, err := wailsruntime.OpenDirectoryDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
 		Title: "选择本地 Git 仓库目录",
 	})
 	if err != nil {
@@ -262,24 +264,22 @@ func (a *App) PickRepoDirectory() (string, error) {
 
 // PickScanDirectory opens a native directory chooser for scanning multiple repositories.
 func (a *App) PickScanDirectory() (string, error) {
-	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	return wailsruntime.OpenDirectoryDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
 		Title: "选择要扫描的工作区根目录",
 	})
 }
 
 // PickCloneDirectory opens a native directory chooser for picking where to clone a remote Git repository.
 func (a *App) PickCloneDirectory() (string, error) {
-	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	return wailsruntime.OpenDirectoryDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
 		Title: "选择克隆仓库的存放目录",
 	})
 }
 
 // CloneRepository clones a Git URL into parentDir/folderName and streams real-time progress events.
 func (a *App) CloneRepository(repoURL, parentDir, folderName, branch string) git.CloneResult {
-	return git.CloneRepositoryWithProgress(a.ctx, repoURL, parentDir, folderName, branch, func(ev git.CloneProgressEvent) {
-		if a.ctx != nil {
-			wailsruntime.EventsEmit(a.ctx, "git:clone-progress", ev)
-		}
+	return git.CloneRepositoryWithProgress(a.getCtx(), repoURL, parentDir, folderName, branch, func(ev git.CloneProgressEvent) {
+		a.emitEvent("git:clone-progress", ev)
 	})
 }
 
@@ -299,47 +299,47 @@ func (a *App) ScanWorkspaceRepos(baseDir string) ([]git.RepoBrief, error) {
 
 // GetRepoSnapshot loads full repository status, refs, stashes, and initial commit graph page.
 func (a *App) GetRepoSnapshot(repoPath string, filter git.GraphFilter) (git.RepoSnapshot, error) {
-	return git.GetRepoSnapshot(a.ctx, repoPath, filter)
+	return git.GetRepoSnapshot(a.getCtx(), repoPath, filter)
 }
 
 // GetCommitGraphPage fetches paginated, optionally branch-filtered or keyword-searched commit nodes.
 func (a *App) GetCommitGraphPage(repoPath string, filter git.GraphFilter) (git.GraphPageResult, error) {
-	return git.GetCommitGraphPage(a.ctx, repoPath, filter)
+	return git.GetCommitGraphPage(a.getCtx(), repoPath, filter)
 }
 
 // GetCommitFiles returns all modified file entries for a commit hash.
 func (a *App) GetCommitFiles(repoPath, hash string) ([]git.ChangedFile, error) {
-	return git.GetCommitFiles(a.ctx, repoPath, hash)
+	return git.GetCommitFiles(a.getCtx(), repoPath, hash)
 }
 
 // GetDiff parses unified diff data for unstaged, staged, or historical commit files.
 func (a *App) GetDiff(repoPath, filePath, mode, commitHash string) (git.FileDiffResult, error) {
-	return git.GetDiff(a.ctx, repoPath, filePath, mode, commitHash)
+	return git.GetDiff(a.getCtx(), repoPath, filePath, mode, commitHash)
 }
 
 // PreviewPush inspects local commits, remote target, and push command before running Push.
 func (a *App) PreviewPush(repoPath, remote string) (git.PushPreview, error) {
-	return git.PreviewPush(a.ctx, repoPath, remote)
+	return git.PreviewPush(a.getCtx(), repoPath, remote)
 }
 
 // PreviewMerge inspects incoming commits, merge mode, and affected files before running MergeBranch.
 func (a *App) PreviewMerge(repoPath, sourceBranch string) (git.MergePreview, error) {
-	return git.PreviewMerge(a.ctx, repoPath, sourceBranch)
+	return git.PreviewMerge(a.getCtx(), repoPath, sourceBranch)
 }
 
 // GetConflictDetail inspects a conflicted file's base/ours/theirs index stages and working tree text.
 func (a *App) GetConflictDetail(repoPath, filePath string) (git.ConflictFileDetail, error) {
-	return git.GetConflictDetail(a.ctx, repoPath, filePath)
+	return git.GetConflictDetail(a.getCtx(), repoPath, filePath)
 }
 
 // SaveResolvedConflict writes resolved content to disk and stages the file to mark the conflict resolved.
 func (a *App) SaveResolvedConflict(repoPath, filePath, content string) git.OpResult {
-	return git.SaveResolvedConflict(a.ctx, repoPath, filePath, content)
+	return git.SaveResolvedConflict(a.getCtx(), repoPath, filePath, content)
 }
 
 // ResolveConflictWithSide resolves a conflicted file by adopting ours, theirs, or deleting the file.
 func (a *App) ResolveConflictWithSide(repoPath, filePath, side string) git.OpResult {
-	return git.ResolveConflictWithSide(a.ctx, repoPath, filePath, side)
+	return git.ResolveConflictWithSide(a.getCtx(), repoPath, filePath, side)
 }
 
 // =========================================================================
@@ -347,123 +347,121 @@ func (a *App) ResolveConflictWithSide(repoPath, filePath, side string) git.OpRes
 // =========================================================================
 
 func (a *App) StageFiles(repoPath string, paths []string) git.OpResult {
-	return git.StageFiles(a.ctx, repoPath, paths)
+	return git.StageFiles(a.getCtx(), repoPath, paths)
 }
 
 func (a *App) UnstageFiles(repoPath string, paths []string) git.OpResult {
-	return git.UnstageFiles(a.ctx, repoPath, paths)
+	return git.UnstageFiles(a.getCtx(), repoPath, paths)
 }
 
 func (a *App) DiscardFiles(repoPath string, paths []string) git.OpResult {
-	return git.DiscardFiles(a.ctx, repoPath, paths)
+	return git.DiscardFiles(a.getCtx(), repoPath, paths)
 }
 
 func (a *App) Commit(repoPath, summary, description string, amend bool) git.OpResult {
-	return git.Commit(a.ctx, repoPath, summary, description, amend)
+	return git.Commit(a.getCtx(), repoPath, summary, description, amend)
 }
 
 func (a *App) UndoLastCommitSoft(repoPath string) git.OpResult {
-	return git.UndoLastCommitSoft(a.ctx, repoPath)
+	return git.UndoLastCommitSoft(a.getCtx(), repoPath)
 }
 
 func (a *App) CheckoutBranch(repoPath, branch string) git.OpResult {
-	return git.CheckoutBranch(a.ctx, repoPath, branch)
+	return git.CheckoutBranch(a.getCtx(), repoPath, branch)
 }
 
 func (a *App) CreateBranch(repoPath, name, startPoint string) git.OpResult {
-	return git.CreateBranch(a.ctx, repoPath, name, startPoint)
+	return git.CreateBranch(a.getCtx(), repoPath, name, startPoint)
 }
 
 func (a *App) DeleteBranch(repoPath, name string, force bool) git.OpResult {
-	return git.DeleteBranch(a.ctx, repoPath, name, force)
+	return git.DeleteBranch(a.getCtx(), repoPath, name, force)
 }
 
 func (a *App) RenameBranch(repoPath, oldName, newName string) git.OpResult {
-	return git.RenameBranch(a.ctx, repoPath, oldName, newName)
+	return git.RenameBranch(a.getCtx(), repoPath, oldName, newName)
 }
 
 func (a *App) RebaseBranch(repoPath, targetBranch string) git.OpResult {
-	return git.RebaseBranch(a.ctx, repoPath, targetBranch)
+	return git.RebaseBranch(a.getCtx(), repoPath, targetBranch)
 }
 
 func (a *App) CheckoutRemoteBranch(repoPath, remoteRef string) git.OpResult {
-	return git.CheckoutRemoteBranch(a.ctx, repoPath, remoteRef)
+	return git.CheckoutRemoteBranch(a.getCtx(), repoPath, remoteRef)
 }
 
 func (a *App) DeleteRemoteBranch(repoPath, remoteRef string) git.OpResult {
-	return git.DeleteRemoteBranch(a.ctx, repoPath, remoteRef)
+	return git.DeleteRemoteBranch(a.getCtx(), repoPath, remoteRef)
 }
 
 func (a *App) CreateTag(repoPath, name, target, message string) git.OpResult {
-	return git.CreateTag(a.ctx, repoPath, name, target, message)
+	return git.CreateTag(a.getCtx(), repoPath, name, target, message)
 }
 
 func (a *App) PushTag(repoPath, name, remote string) git.OpResult {
-	return git.PushTag(a.ctx, repoPath, name, remote)
+	return git.PushTag(a.getCtx(), repoPath, name, remote)
 }
 
 func (a *App) DeleteTag(repoPath, name string, deleteRemote bool, remote string) git.OpResult {
-	return git.DeleteTag(a.ctx, repoPath, name, deleteRemote, remote)
+	return git.DeleteTag(a.getCtx(), repoPath, name, deleteRemote, remote)
 }
 
 func (a *App) MergeBranch(repoPath, sourceBranch string, noFF bool) git.OpResult {
-	return git.MergeBranchWithMode(a.ctx, repoPath, sourceBranch, noFF)
+	return git.MergeBranchWithMode(a.getCtx(), repoPath, sourceBranch, noFF)
 }
 
 func (a *App) ContinueOperation(repoPath, message string) git.OpResult {
-	return git.ContinueOperation(a.ctx, repoPath, message)
+	return git.ContinueOperation(a.getCtx(), repoPath, message)
 }
 
 func (a *App) AbortOperation(repoPath string) git.OpResult {
-	return git.AbortOperation(a.ctx, repoPath)
+	return git.AbortOperation(a.getCtx(), repoPath)
 }
 
 func (a *App) Fetch(repoPath string) git.OpResult {
-	return git.Fetch(a.ctx, repoPath)
+	return git.Fetch(a.getCtx(), repoPath)
 }
 
 func (a *App) Pull(repoPath, strategy string) git.OpResult {
-	return git.Pull(a.ctx, repoPath, strategy)
+	return git.Pull(a.getCtx(), repoPath, strategy)
 }
 
 func (a *App) Push(repoPath, remote string, forceWithLease bool) git.OpResult {
-	return git.PushWithProgress(a.ctx, repoPath, remote, forceWithLease, func(ev git.PushProgressEvent) {
-		if a.ctx != nil {
-			wailsruntime.EventsEmit(a.ctx, "git:push-progress", ev)
-		}
+	return git.PushWithProgress(a.getCtx(), repoPath, remote, forceWithLease, func(ev git.PushProgressEvent) {
+		a.emitEvent("git:push-progress", ev)
 	})
 }
 
 func (a *App) StashPush(repoPath, message string) git.OpResult {
-	return git.StashPush(a.ctx, repoPath, message)
+	return git.StashPush(a.getCtx(), repoPath, message)
 }
 
 func (a *App) StashPop(repoPath, stashRef string) git.OpResult {
-	return git.StashPop(a.ctx, repoPath, stashRef)
+	return git.StashPop(a.getCtx(), repoPath, stashRef)
 }
 
 func (a *App) StashApply(repoPath, stashRef string) git.OpResult {
-	return git.StashApply(a.ctx, repoPath, stashRef)
+	return git.StashApply(a.getCtx(), repoPath, stashRef)
 }
 
 func (a *App) StashDrop(repoPath, stashRef string) git.OpResult {
-	return git.StashDrop(a.ctx, repoPath, stashRef)
+	return git.StashDrop(a.getCtx(), repoPath, stashRef)
 }
 
 func (a *App) GetStashFiles(repoPath, stashRef string) ([]git.ChangedFile, error) {
-	return git.GetStashFiles(a.ctx, repoPath, stashRef)
+	return git.GetStashFiles(a.getCtx(), repoPath, stashRef)
 }
 
 func (a *App) CherryPick(repoPath, hash string) git.OpResult {
-	return git.CherryPick(a.ctx, repoPath, hash)
+	return git.CherryPick(a.getCtx(), repoPath, hash)
 }
 
 func (a *App) ResetToCommit(repoPath, hash, mode string) git.OpResult {
-	return git.ResetToCommit(a.ctx, repoPath, hash, mode)
+	return git.ResetToCommit(a.getCtx(), repoPath, hash, mode)
 }
 
 func (a *App) RevertCommit(repoPath, hash string) git.OpResult {
-	return git.RevertCommit(a.ctx, repoPath, hash)
+	return git.RevertCommit(a.getCtx(), repoPath, hash)
 }
 
 func (a *App) GetGitCommandLogs(repoPath string) []git.CommandLogEntry {
@@ -542,12 +540,8 @@ func (a *App) PasteSystemFilesToDir(repoPath, destDirRelPath string) ([]string, 
 	return fs.PasteSystemFilesToDir(repoPath, destDirRelPath)
 }
 
-func (a *App) GetSystemClipboardChangeCount() string {
-	return fs.GetSystemClipboardChangeCount()
-}
-
 func (a *App) PickFilesToImport(repoPath, destDirRelPath string) ([]string, error) {
-	paths, err := wailsruntime.OpenMultipleFilesDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	paths, err := wailsruntime.OpenMultipleFilesDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
 		Title: "选择要复制到当前目录的文件",
 	})
 	if err != nil {
@@ -576,16 +570,16 @@ func (a *App) ConvertSvgWithInkscape(rawSvg string) (string, error) {
 }
 
 func (a *App) ProbeNetworkTarget(rawTarget string, timeoutMs int) netprobe.ProbeResult {
-	return netprobe.ProbeTarget(a.ctx, rawTarget, timeoutMs)
+	return netprobe.ProbeTarget(a.getCtx(), rawTarget, timeoutMs)
 }
 
 func (a *App) ProbeNetworkBatch(targets []string, timeoutMs int) []netprobe.ProbeResult {
-	return netprobe.ProbeBatch(a.ctx, targets, timeoutMs)
+	return netprobe.ProbeBatch(a.getCtx(), targets, timeoutMs)
 }
 
 // SaveTextFileDialog opens a native OS Save dialog and writes UTF-8 text content to the chosen path.
 func (a *App) SaveTextFileDialog(defaultFilename, content string) (string, error) {
-	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+	target, err := wailsruntime.SaveFileDialog(a.getCtx(), wailsruntime.SaveDialogOptions{
 		Title:           "保存文件",
 		DefaultFilename: defaultFilename,
 	})
@@ -600,7 +594,7 @@ func (a *App) SaveTextFileDialog(defaultFilename, content string) (string, error
 
 // SaveBase64FileDialog opens a native OS Save dialog and writes decoded binary bytes (ZIP / PNG / WebP) to disk.
 func (a *App) SaveBase64FileDialog(defaultFilename, base64Data string) (string, error) {
-	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+	target, err := wailsruntime.SaveFileDialog(a.getCtx(), wailsruntime.SaveDialogOptions{
 		Title:           "保存文件",
 		DefaultFilename: defaultFilename,
 	})
@@ -662,31 +656,31 @@ func (a *App) OpenExternalTerminal(repoPath string) error {
 // =========================================================================
 
 func (a *App) TestAIConnection(cfg state.AIConfig) (ai.TestResult, error) {
-	return ai.TestConnection(a.ctx, cfg)
+	return ai.TestConnection(a.getCtx(), cfg)
 }
 
 func (a *App) AIGenerateCommitMessage(cfg state.AIConfig, repoPath string, excludePaths []string) (ai.CommitSuggestion, error) {
-	return ai.GenerateCommitMessage(a.ctx, cfg, repoPath, excludePaths)
+	return ai.GenerateCommitMessage(a.getCtx(), cfg, repoPath, excludePaths)
 }
 
 func (a *App) AIReviewChanges(cfg state.AIConfig, repoPath string, excludePaths []string) (ai.ReviewReport, error) {
-	return ai.ReviewChanges(a.ctx, cfg, repoPath, excludePaths)
+	return ai.ReviewChanges(a.getCtx(), cfg, repoPath, excludePaths)
 }
 
 func (a *App) AIExplainCommit(cfg state.AIConfig, repoPath, hash string) (ai.CommitExplanation, error) {
-	return ai.ExplainCommit(a.ctx, cfg, repoPath, hash)
+	return ai.ExplainCommit(a.getCtx(), cfg, repoPath, hash)
 }
 
 func (a *App) AISuggestConflictResolution(cfg state.AIConfig, req ai.ConflictResolveRequest) (ai.ConflictSuggestion, error) {
-	return ai.SuggestConflictResolution(a.ctx, cfg, req)
+	return ai.SuggestConflictResolution(a.getCtx(), cfg, req)
 }
 
 func (a *App) AIPlanGitAction(cfg state.AIConfig, repoPath, userPrompt string) (ai.ActionPlan, error) {
-	return ai.PlanGitAction(a.ctx, cfg, repoPath, userPrompt)
+	return ai.PlanGitAction(a.getCtx(), cfg, repoPath, userPrompt)
 }
 
 func (a *App) AIExecutePlannedCommand(repoPath string, args []string) git.OpResult {
-	return ai.ExecutePlannedGitCommand(a.ctx, repoPath, args)
+	return ai.ExecutePlannedGitCommand(a.getCtx(), repoPath, args)
 }
 
 // =========================================================================
@@ -695,6 +689,9 @@ func (a *App) AIExecutePlannedCommand(repoPath string, args []string) git.OpResu
 
 func (a *App) ensureProxyMgr() (*proxy.Manager, error) {
 	if a.proxyMgr == nil {
+		if a.proxyInitErr != "" {
+			return nil, errors.New("抓包代理模块初始化失败: " + a.proxyInitErr)
+		}
 		return nil, errors.New("抓包代理模块初始化失败")
 	}
 	return a.proxyMgr, nil
@@ -711,7 +708,11 @@ func (a *App) ProxyConsumeRecoveredNotice() string {
 
 func (a *App) ProxyGetStatus() proxy.ProxyStatus {
 	if a.proxyMgr == nil {
-		return proxy.ProxyStatus{LastError: "抓包代理模块初始化失败"}
+		msg := "抓包代理模块初始化失败"
+		if a.proxyInitErr != "" {
+			msg += ": " + a.proxyInitErr
+		}
+		return proxy.ProxyStatus{LastError: msg}
 	}
 	return a.proxyMgr.GetStatus()
 }
@@ -757,7 +758,11 @@ func (a *App) ProxyToggleSystemProxy(enable bool) (proxy.ProxyStatus, error) {
 
 func (a *App) ProxyGetCertStatus() proxy.CertStatus {
 	if a.proxyMgr == nil {
-		return proxy.CertStatus{StatusMessage: "抓包代理模块初始化失败"}
+		msg := "抓包代理模块初始化失败"
+		if a.proxyInitErr != "" {
+			msg += ": " + a.proxyInitErr
+		}
+		return proxy.CertStatus{StatusMessage: msg}
 	}
 	return a.proxyMgr.GetCertStatus()
 }
@@ -775,7 +780,11 @@ func (a *App) ProxyExportCert() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+	ctx := a.getCtx()
+	if ctx == nil {
+		return "", errors.New("应用上下文尚未就绪")
+	}
+	target, err := wailsruntime.SaveFileDialog(ctx, wailsruntime.SaveDialogOptions{
 		Title:           "导出根证书",
 		DefaultFilename: "GitDock-Proxy-Root-CA.crt",
 		Filters: []wailsruntime.FileFilter{
@@ -832,7 +841,11 @@ func (a *App) ProxyExportHAR(ids []string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+	ctx := a.getCtx()
+	if ctx == nil {
+		return "", errors.New("应用上下文尚未就绪")
+	}
+	target, err := wailsruntime.SaveFileDialog(ctx, wailsruntime.SaveDialogOptions{
 		Title:           "导出 HAR 记录",
 		DefaultFilename: "gitdock-capture.har",
 		Filters: []wailsruntime.FileFilter{
@@ -857,7 +870,11 @@ func (a *App) ProxyImportHAR() ([]proxy.EntrySummary, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, err := wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	ctx := a.getCtx()
+	if ctx == nil {
+		return nil, errors.New("应用上下文尚未就绪")
+	}
+	target, err := wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
 		Title: "导入 HAR 文件",
 		Filters: []wailsruntime.FileFilter{
 			{DisplayName: "HAR 文件 (*.har)", Pattern: "*.har"},
@@ -881,7 +898,7 @@ func (a *App) ProxyReplay(id string) (proxy.EntryDetail, error) {
 	if err != nil {
 		return proxy.EntryDetail{}, err
 	}
-	return mgr.Replay(a.ctx, id)
+	return mgr.Replay(a.getCtx(), id)
 }
 
 func (a *App) ProxySendRequest(req proxy.ComposeRequest) (proxy.EntryDetail, error) {
@@ -889,7 +906,7 @@ func (a *App) ProxySendRequest(req proxy.ComposeRequest) (proxy.EntryDetail, err
 	if err != nil {
 		return proxy.EntryDetail{}, err
 	}
-	return mgr.SendCustomRequest(a.ctx, req)
+	return mgr.SendCustomRequest(a.getCtx(), req)
 }
 
 func (a *App) ProxyCopyCurl(id string) (string, error) {
@@ -948,13 +965,21 @@ func (a *App) ProxyAddIgnoreTLSHost(host string) error {
 }
 
 func (a *App) ProxyPickLocalFile() (string, error) {
-	return wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	ctx := a.getCtx()
+	if ctx == nil {
+		return "", errors.New("应用上下文尚未就绪")
+	}
+	return wailsruntime.OpenFileDialog(ctx, wailsruntime.OpenDialogOptions{
 		Title: "选择本地映射文件",
 	})
 }
 
 func (a *App) ProxyPickLocalDir() (string, error) {
-	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+	ctx := a.getCtx()
+	if ctx == nil {
+		return "", errors.New("应用上下文尚未就绪")
+	}
+	return wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
 		Title: "选择本地映射目录",
 	})
 }
