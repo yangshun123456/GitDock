@@ -7,6 +7,7 @@ import { json } from '@codemirror/lang-json'
 import { javascript } from '@codemirror/lang-javascript'
 import { go } from '@codemirror/lang-go'
 import { useWorkspaceStore } from '../stores/workspace'
+import { useProxyStore } from '../stores/proxy'
 import { cmChineseSearchExtension } from '../utils/cmChineseSearch'
 import JsonTreeNode from './JsonTreeNode.vue'
 import ImageBase64Tool from './ImageBase64Tool.vue'
@@ -26,6 +27,7 @@ import {
 
 const props = defineProps<{
   open: boolean
+  obscured?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -33,8 +35,9 @@ const emit = defineEmits<{
 }>()
 
 const ws = useWorkspaceStore()
+const proxy = useProxyStore()
 
-type ToolId = 'json' | 'text-diff' | 'image-base64' | 'svg-iconfont' | 'net-probe'
+type ToolId = 'json' | 'text-diff' | 'image-base64' | 'svg-iconfont' | 'net-probe' | 'packet-capture'
 type OutputLang = 'json' | 'ts' | 'go' | 'text'
 
 interface ToolEntry {
@@ -86,10 +89,22 @@ const tools: ToolEntry[] = [
     badgeBg: 'rgba(56, 161, 105, 0.22)',
     badgeColor: '#86efac',
     desc: '检测 IP (Ping) 与 IP+端口 (TCP) 是否连通，支持 URL 解析、常用端口快捷测与批量并发探测'
+  },
+  {
+    id: 'packet-capture',
+    name: '抓包调试',
+    badge: 'PKT',
+    badgeBg: 'rgba(239, 68, 68, 0.2)',
+    badgeColor: '#fca5a5',
+    desc: 'HTTP/HTTPS/WS 抓包、规则改包、断点拦截、弱网限速与手机扫码协同'
   }
 ]
 
 const activeTool = ref<ToolId>('json')
+const sidebarCollapsed = ref(false)
+const isPacketCaptureVisible = computed(
+  () => props.open && !props.obscured && activeTool.value === 'packet-capture'
+)
 
 // JSON Converter state
 const jsonInput = ref('')
@@ -334,6 +349,27 @@ function copyOutput() {
   void copyText(jsonOutput.value, '✓ 已复制')
 }
 
+function handleSendToJson(jsonText: string) {
+  activeTool.value = 'json'
+  setInputDoc(jsonText)
+  actionError.value = ''
+  handleFormat()
+  void nextTick(() => {
+    inputView?.requestMeasure()
+    outputView?.requestMeasure()
+  })
+}
+
+defineExpose({
+  sendToJsonTool: handleSendToJson
+})
+
+watch(isPacketCaptureVisible, (visible, prevVisible) => {
+  if (prevVisible && !visible) {
+    void proxy.handlePageVisibilityChange(false)
+  }
+})
+
 watch(
   () => [props.open, activeTool.value] as const,
   async ([isOpen, tool]) => {
@@ -378,6 +414,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  if (isPacketCaptureVisible.value) {
+    void proxy.handlePageVisibilityChange(false)
+  }
   destroyEditors()
   if (copiedTimer) clearTimeout(copiedTimer)
 })
@@ -404,6 +443,19 @@ onBeforeUnmount(() => {
           </svg>
         </span>
         <span class="text-sm font-semibold">实用工具箱</span>
+        <button
+          v-if="sidebarCollapsed"
+          type="button"
+          class="px-2 py-0.5 rounded text-xs hover:bg-[var(--gk-hover)] cursor-pointer inline-flex items-center gap-1 shrink-0"
+          style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
+          title="展开左侧工具列表"
+          @click="sidebarCollapsed = false"
+        >
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m9 18 6-6-6-6" />
+          </svg>
+          <span>工具列表</span>
+        </button>
         <span class="text-xs hidden sm:inline" style="color: var(--gk-dim);">
           本地离线运行，支持语法高亮、行号折叠与交互树形浏览（切换视图不丢失已粘贴内容）
         </span>
@@ -424,10 +476,24 @@ onBeforeUnmount(() => {
       <div class="flex-1 flex min-h-0 overflow-hidden">
         <!-- Left Tool List -->
         <aside
+          v-show="!sidebarCollapsed"
           class="w-44 shrink-0 border-r p-2.5 flex flex-col gap-1 overflow-y-auto select-none"
           style="background: var(--gk-left); border-color: var(--gk-border);"
         >
-          <div class="px-2 py-1 text-[11px] font-semibold" style="color: var(--gk-dim);">工具列表</div>
+          <div class="px-2 py-1 flex items-center justify-between gap-1">
+            <span class="text-[11px] font-semibold" style="color: var(--gk-dim);">工具列表</span>
+            <button
+              type="button"
+              class="p-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+              style="color: var(--gk-muted);"
+              title="折叠左侧工具列表"
+              @click="sidebarCollapsed = true"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m15 18-6-6 6-6" />
+              </svg>
+            </button>
+          </div>
           <button
             v-for="tool in tools"
             :key="tool.id"
@@ -438,6 +504,7 @@ onBeforeUnmount(() => {
                 ? 'background: var(--gk-select); color: var(--gk-text); border: 1px solid var(--gk-border);'
                 : 'color: var(--gk-muted); border: 1px solid transparent;'
             "
+            :title="tool.desc"
             @click="activeTool = tool.id"
           >
             <span
@@ -447,6 +514,23 @@ onBeforeUnmount(() => {
               {{ tool.badge }}
             </span>
             <span class="text-[13px] font-medium truncate">{{ tool.name }}</span>
+            <span
+              v-if="tool.id === 'packet-capture' && (proxy.status.running || proxy.pendingBreakpointCount > 0)"
+              class="ml-auto flex items-center gap-1 shrink-0"
+            >
+              <span
+                v-if="proxy.status.running"
+                class="w-1.5 h-1.5 rounded-full animate-pulse"
+                style="background: #22c55e;"
+              />
+              <span
+                v-if="proxy.pendingBreakpointCount > 0"
+                class="min-w-[14px] h-3.5 px-1 rounded-full text-[10px] leading-[14px] font-bold text-center"
+                style="background: #ef4444; color: #fff;"
+              >
+                {{ proxy.pendingBreakpointCount }}
+              </span>
+            </span>
           </button>
         </aside>
 
@@ -703,6 +787,26 @@ onBeforeUnmount(() => {
 
         <!-- Tool Workspace: IP & Port Reachability Probe -->
         <NetProbeTool v-show="activeTool === 'net-probe'" />
+
+        <!-- Tool Workspace: HTTP / HTTPS / WS Packet Capture (mounted by PacketCaptureTool in Task 12) -->
+        <section
+          v-show="activeTool === 'packet-capture'"
+          class="flex-1 flex flex-col items-center justify-center min-w-0 min-h-0 overflow-hidden p-6 gap-3"
+          data-tool-slot="packet-capture"
+        >
+          <div class="text-sm font-semibold">抓包调试工作台</div>
+          <div class="text-xs" style="color: var(--gk-muted);">
+            HTTP / HTTPS / WS 抓包面板将在下一步挂载（当前已就绪 Store、离页自动停抓与 JSON 联动接口）
+          </div>
+          <button
+            type="button"
+            class="px-2.5 py-1 rounded text-xs cursor-pointer hover:bg-[var(--gk-hover)]"
+            style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
+            @click="sidebarCollapsed = !sidebarCollapsed"
+          >
+            {{ sidebarCollapsed ? '展开工具侧栏' : '折叠工具侧栏' }}
+          </button>
+        </section>
       </div>
   </div>
 </template>

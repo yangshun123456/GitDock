@@ -4,6 +4,7 @@ import * as api from './api/wails'
 import type { CommitNode, MergePreview, PushPreview, PushProgressEvent, RepoBrief } from './api/wails'
 import { useWorkspaceStore } from './stores/workspace'
 import { useTerminalStore } from './stores/terminal'
+import { useProxyStore } from './stores/proxy'
 import { isCopyRelPathShortcut, isModPressed, isProjectSearchShortcut, modKeyLabel } from './utils/platform'
 
 import TopRepoTabs from './components/TopRepoTabs.vue'
@@ -27,6 +28,7 @@ import GitLogDrawer from './components/GitLogDrawer.vue'
 
 const ws = useWorkspaceStore()
 const term = useTerminalStore()
+const proxy = useProxyStore()
 
 const paletteOpen = ref(false)
 const projectSearchOpen = ref(false)
@@ -379,6 +381,7 @@ watch(
 
 onMounted(async () => {
   term.initListeners()
+  void proxy.init()
   await ws.initApp()
   if (ws.openRepos.length === 0) {
     await loadWelcomeScan()
@@ -424,6 +427,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  proxy.dispose()
   window.removeEventListener('keydown', onGlobalKeydown, true)
   window.removeEventListener('focus', onWindowFocus)
   if (autoFetchTimer) {
@@ -973,6 +977,23 @@ async function runSuggestedAuthCommand() {
       <span>⚠ {{ ws.envInfo.gitError }}</span>
     </div>
 
+    <!-- Proxy System Proxy Auto-Recovery Notice -->
+    <div
+      v-if="proxy.recoveredNotice"
+      class="px-3.5 py-2 text-[13px] border-b flex items-center justify-between gap-2 shrink-0"
+      style="background: rgba(226, 164, 59, 0.16); border-color: rgba(226, 164, 59, 0.5); color: var(--gk-text);"
+    >
+      <span class="truncate">⚠ {{ proxy.recoveredNotice }}</span>
+      <button
+        type="button"
+        class="px-2 py-0.5 rounded text-xs cursor-pointer shrink-0 hover:bg-[var(--gk-hover)]"
+        style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
+        @click="proxy.dismissRecoveredNotice()"
+      >
+        知道了
+      </button>
+    </div>
+
     <!-- 2. Welcome Empty State -->
     <main v-if="ws.openRepos.length === 0" v-show="!settingsOpen" class="flex-1 flex flex-col items-center justify-center p-6 overflow-y-auto">
       <div
@@ -1174,7 +1195,7 @@ async function runSuggestedAuthCommand() {
           <TerminalDrawer />
 
         <!-- Full-Screen Keep-Alive Developer Tools View -->
-        <ToolsModal :open="activeView === 'tools'" @close="ws.toggleToolsView()" />
+        <ToolsModal :open="activeView === 'tools'" :obscured="settingsOpen" @close="ws.toggleToolsView()" />
 
         <!-- Full-Screen Visual Conflict Resolver -->
         <ConflictResolver v-if="activeView === 'conflict'" @open-ai-settings="openSettingsPage('ai')" />

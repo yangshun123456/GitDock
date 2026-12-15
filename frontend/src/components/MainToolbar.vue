@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import * as api from '../api/wails'
 import type { PullStrategy } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
+import { useProxyStore } from '../stores/proxy'
 import ChevronIcon from './ChevronIcon.vue'
 
 const props = defineProps<{
@@ -20,6 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const ws = useWorkspaceStore()
+const proxy = useProxyStore()
 
 const showBranchMenu = ref(false)
 const showPullMenu = ref(false)
@@ -423,11 +425,30 @@ function toggleCodeView() {
 
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3.5 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0"
+        class="relative flex flex-col items-center justify-center px-3.5 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0"
         :style="{ background: activeView === 'tools' ? 'rgba(63,182,198,0.22)' : '' }"
-        title="实用工具箱（JSON 转换等，整屏内容区展示）"
+        title="实用工具箱（JSON 转换、抓包调试等，整屏内容区展示）"
         @click="ws.toggleToolsView()"
       >
+        <span
+          v-if="proxy.status.running || proxy.pendingBreakpointCount > 0"
+          class="absolute top-0.5 right-0.5 flex items-center gap-0.5 pointer-events-none"
+        >
+          <span
+            v-if="proxy.status.running"
+            class="w-2 h-2 rounded-full animate-pulse"
+            style="background: #22c55e; box-shadow: 0 0 6px rgba(34, 197, 94, 0.75);"
+            title="抓包代理运行中"
+          />
+          <span
+            v-if="proxy.pendingBreakpointCount > 0"
+            class="min-w-[16px] h-4 px-1 rounded-full text-[10px] leading-4 font-bold text-center animate-pulse"
+            style="background: #ef4444; color: #fff;"
+            title="待处理抓包断点数量"
+          >
+            {{ proxy.pendingBreakpointCount > 99 ? '99+' : proxy.pendingBreakpointCount }}
+          </span>
+        </span>
         <span
           class="leading-tight font-medium"
           :style="{ color: activeView === 'tools' ? 'var(--gk-teal)' : 'var(--gk-muted)', fontSize: 'var(--ui-font-sm)' }"
