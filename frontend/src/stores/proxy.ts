@@ -75,6 +75,33 @@ function createDefaultConfig(): ProxyConfig {
   }
 }
 
+function normalizeProxyConfig(raw: Partial<ProxyConfig> | null | undefined): ProxyConfig {
+  const def = createDefaultConfig()
+  if (!raw) return def
+  return {
+    ...def,
+    ...raw,
+    httpsBlacklist: Array.isArray(raw.httpsBlacklist) ? raw.httpsBlacklist : [],
+    httpsWhitelist: Array.isArray(raw.httpsWhitelist) ? raw.httpsWhitelist : [],
+    ignoreUpstreamTLSHosts: Array.isArray(raw.ignoreUpstreamTLSHosts) ? raw.ignoreUpstreamTLSHosts : [],
+    upstream: {
+      ...def.upstream,
+      ...(raw.upstream || {})
+    },
+    throttle: {
+      ...def.throttle,
+      ...(raw.throttle || {}),
+      matchDomains: Array.isArray(raw.throttle?.matchDomains) ? raw.throttle.matchDomains : []
+    },
+    ruleGroups: Array.isArray(raw.ruleGroups)
+      ? raw.ruleGroups.map((g) => ({
+          ...g,
+          rules: Array.isArray(g.rules) ? g.rules : []
+        }))
+      : []
+  }
+}
+
 function createDefaultFilters(): ProxyFilters {
   return {
     domain: '',
@@ -300,7 +327,7 @@ export const useProxyStore = defineStore('proxy', () => {
         status.value = results[0].value
       }
       if (results[1].status === 'fulfilled' && results[1].value) {
-        config.value = results[1].value
+        config.value = normalizeProxyConfig(results[1].value)
       }
       if (results[2].status === 'fulfilled' && results[2].value) {
         certStatus.value = results[2].value
@@ -411,7 +438,7 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxySaveConfig(cfg)
-      config.value = cfg
+      config.value = normalizeProxyConfig(cfg)
       trimEntriesToLimit()
     } catch (err) {
       errorMessage.value = formatErr(err)
@@ -425,7 +452,7 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxySaveRuleGroups(groups)
-      config.value = { ...config.value, ruleGroups: groups }
+      config.value = normalizeProxyConfig({ ...config.value, ruleGroups: groups })
     } catch (err) {
       errorMessage.value = formatErr(err)
     } finally {
@@ -438,7 +465,7 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxyUpdateThrottle(cfg)
-      config.value = { ...config.value, throttle: cfg }
+      config.value = normalizeProxyConfig({ ...config.value, throttle: cfg })
     } catch (err) {
       errorMessage.value = formatErr(err)
     } finally {
@@ -450,7 +477,7 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxyAddHttpsRule(host, listType)
-      config.value = await api.proxyGetConfig()
+      config.value = normalizeProxyConfig(await api.proxyGetConfig())
     } catch (err) {
       errorMessage.value = formatErr(err)
     }
@@ -460,7 +487,7 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxyAddIgnoreTLSHost(host)
-      config.value = await api.proxyGetConfig()
+      config.value = normalizeProxyConfig(await api.proxyGetConfig())
     } catch (err) {
       errorMessage.value = formatErr(err)
     }

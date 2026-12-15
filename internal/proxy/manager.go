@@ -852,9 +852,7 @@ func (m *Manager) UpdateThrottle(throttle ThrottleConfig) error {
 	m.opMu.Lock()
 	cfg := m.getConfigCopy()
 	cfg.Throttle = throttle
-	if throttle.MatchDomains != nil {
-		cfg.Throttle.MatchDomains = append([]string(nil), throttle.MatchDomains...)
-	}
+	cfg.Throttle.MatchDomains = cloneStringsNonNil(throttle.MatchDomains)
 	runtimeCfg, err := m.persistConfigPreservingLANLocked(cfg)
 	if err != nil {
 		m.opMu.Unlock()
@@ -939,12 +937,30 @@ func appendUniqueHost(list []string, host string) []string {
 	return append(list, host)
 }
 
+func cloneStringsNonNil(in []string) []string {
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneKVNonNil(in []KeyValue) []KeyValue {
+	out := make([]KeyValue, len(in))
+	copy(out, in)
+	return out
+}
+
+func cloneHeaderModsNonNil(in []HeaderMod) []HeaderMod {
+	out := make([]HeaderMod, len(in))
+	copy(out, in)
+	return out
+}
+
 func cloneProxyConfig(cfg ProxyConfig) ProxyConfig {
 	cp := cfg
-	cp.HttpsBlacklist = append([]string(nil), cfg.HttpsBlacklist...)
-	cp.HttpsWhitelist = append([]string(nil), cfg.HttpsWhitelist...)
-	cp.IgnoreUpstreamTLSHosts = append([]string(nil), cfg.IgnoreUpstreamTLSHosts...)
-	cp.Throttle.MatchDomains = append([]string(nil), cfg.Throttle.MatchDomains...)
+	cp.HttpsBlacklist = cloneStringsNonNil(cfg.HttpsBlacklist)
+	cp.HttpsWhitelist = cloneStringsNonNil(cfg.HttpsWhitelist)
+	cp.IgnoreUpstreamTLSHosts = cloneStringsNonNil(cfg.IgnoreUpstreamTLSHosts)
+	cp.Throttle.MatchDomains = cloneStringsNonNil(cfg.Throttle.MatchDomains)
 	cp.RuleGroups = cloneRuleGroups(cfg.RuleGroups)
 	return cp
 }
@@ -962,17 +978,15 @@ func cloneRuleGroups(groups []RuleGroup) []RuleGroup {
 			cg.Rules = make([]Rule, len(g.Rules))
 			for j, r := range g.Rules {
 				cr := r
-				if r.Methods != nil {
-					cr.Methods = append([]string(nil), r.Methods...)
-				}
+				cr.Methods = cloneStringsNonNil(r.Methods)
 				if r.MockHeaders != nil {
-					cr.MockHeaders = append([]KeyValue(nil), r.MockHeaders...)
+					cr.MockHeaders = cloneKVNonNil(r.MockHeaders)
 				}
 				if r.HeaderMods != nil {
-					cr.HeaderMods = append([]HeaderMod(nil), r.HeaderMods...)
+					cr.HeaderMods = cloneHeaderModsNonNil(r.HeaderMods)
 				}
 				if r.QueryMods != nil {
-					cr.QueryMods = append([]HeaderMod(nil), r.QueryMods...)
+					cr.QueryMods = cloneHeaderModsNonNil(r.QueryMods)
 				}
 				cg.Rules[j] = cr
 			}

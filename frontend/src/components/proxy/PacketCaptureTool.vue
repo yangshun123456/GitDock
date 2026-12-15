@@ -783,7 +783,7 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
               ? 'background: rgba(226, 164, 59, 0.14); color: var(--gk-amber); border: 1px solid rgba(226, 164, 59, 0.4);'
               : 'background: rgba(63, 182, 198, 0.14); color: var(--gk-teal); border: 1px solid rgba(63, 182, 198, 0.38);'
           "
-          :title="`点击切换 HTTPS 解密模式（当前黑名单 ${proxy.config.httpsBlacklist.length} 项 / 白名单 ${proxy.config.httpsWhitelist.length} 项）`"
+          :title="`点击切换 HTTPS 解密模式（当前黑名单 ${(proxy.config.httpsBlacklist || []).length} 项 / 白名单 ${(proxy.config.httpsWhitelist || []).length} 项）`"
           @click="toggleHttpsDecryptMode"
         >
           {{ httpsModeLabel }}
@@ -1089,7 +1089,7 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
           </div>
           <div class="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-1 text-xs">
             <div
-              v-if="proxy.config.ruleGroups.length === 0"
+              v-if="(proxy.config.ruleGroups || []).length === 0"
               class="h-full flex flex-col items-center justify-center text-center px-2 gap-1.5 text-[11px]"
               style="color: var(--gk-dim);"
             >
@@ -1104,7 +1104,7 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
               </button>
             </div>
             <div
-              v-for="group in proxy.config.ruleGroups"
+              v-for="group in proxy.config.ruleGroups || []"
               :key="group.id"
               class="px-2 py-1 rounded flex items-center gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
               @click="toggleRuleGroup(group.id)"
@@ -1118,7 +1118,7 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
                 {{ group.name }}
               </span>
               <span class="font-mono-code text-[10.5px] shrink-0" style="color: var(--gk-dim);">
-                {{ group.rules.length }}
+                {{ (group.rules || []).length }}
               </span>
             </div>
           </div>

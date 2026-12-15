@@ -514,4 +514,27 @@ describe('useProxyStore', () => {
     store.dispose()
     expect(store.initialized).toBe(false)
   })
+
+  it('normalizes null slice fields from backend ProxyConfig into empty arrays', async () => {
+    vi.mocked(api.proxyGetConfig).mockResolvedValueOnce({
+      ...makeConfig(),
+      httpsBlacklist: null as unknown as string[],
+      httpsWhitelist: null as unknown as string[],
+      ignoreUpstreamTLSHosts: null as unknown as string[],
+      throttle: {
+        ...makeConfig().throttle,
+        matchDomains: null as unknown as string[]
+      },
+      ruleGroups: null as unknown as []
+    })
+
+    const store = useProxyStore()
+    await store.init()
+
+    expect(store.config.httpsBlacklist).toEqual([])
+    expect(store.config.httpsWhitelist).toEqual([])
+    expect(store.config.ignoreUpstreamTLSHosts).toEqual([])
+    expect(store.config.throttle.matchDomains).toEqual([])
+    expect(store.config.ruleGroups).toEqual([])
+  })
 })

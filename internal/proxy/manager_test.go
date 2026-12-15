@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -1359,5 +1360,21 @@ func TestMemResponseWriterCapsBufferedBytes(t *testing.T) {
 	}
 	if !detail.ResBodyTruncated || detail.ResSize != 3*1024*1024 {
 		t.Fatalf("expected ResBodyTruncated=true and ResSize=3MB, got truncated=%v size=%d", detail.ResBodyTruncated, detail.ResSize)
+	}
+}
+
+func TestManagerGetConfigSerializesEmptySlicesAsJSONArrays(t *testing.T) {
+	mgr, err := newManagerWithDriver(t.TempDir(), ManagerCallbacks{}, newThreadSafeSysProxyDriver(SystemProxySnapshot{OS: "darwin"}))
+	if err != nil {
+		t.Fatalf("newManagerWithDriver: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	raw, err := json.Marshal(mgr.GetConfig())
+	if err != nil {
+		t.Fatalf("json.Marshal(GetConfig): %v", err)
+	}
+	if strings.Contains(string(raw), ":null") {
+		t.Fatalf("expected all slice fields in GetConfig JSON to serialize as [] instead of null, got: %s", string(raw))
 	}
 }
