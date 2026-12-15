@@ -43,13 +43,18 @@ type Server struct {
 	onEntry     func(EntrySummary)
 	onWSFrame   func(entryID string, frame WSFrame)
 
-	mu           sync.RWMutex
-	cfg          ProxyConfig
-	autoUpstream DetectedUpstream
-	pacEngine    *PACEngine
-	ln           net.Listener
-	httpSrv      *http.Server
-	actualPort   int
+	mu            sync.RWMutex
+	cfg           ProxyConfig
+	autoUpstream  DetectedUpstream
+	pacEngine     *PACEngine
+	ln            net.Listener
+	httpSrv       *http.Server
+	actualPort    int
+	srvCtx        context.Context
+	srvCancel     context.CancelFunc
+	activeConns   map[net.Conn]struct{}
+	directTr      *http.Transport
+	directSkipTLS *http.Transport
 }
 
 // NewServer constructs a proxy Server from dependencies.
@@ -57,15 +62,63 @@ func NewServer(deps ServerDeps) *Server {
 	cfg := deps.Config
 	NormalizeConfig(&cfg)
 	cfg.AllowLAN = deps.Config.AllowLAN
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Server{
-		ca:          deps.CA,
-		store:       deps.Store,
-		rules:       deps.Rules,
-		breakpoints: deps.Breakpoints,
-		onEntry:     deps.OnEntry,
-		onWSFrame:   deps.OnWSFrame,
-		cfg:         cfg,
+		ca:            deps.CA,
+		store:         deps.Store,
+		rules:         deps.Rules,
+		breakpoints:   deps.Breakpoints,
+		onEntry:       deps.OnEntry,
+		onWSFrame:     deps.OnWSFrame,
+		cfg:           cfg,
+		srvCtx:        ctx,
+		srvCancel:     cancel,
+		activeConns:   make(map[net.Conn]struct{}),
+		directTr:      newBaseTransport(&tls.Config{InsecureSkipVerify: false}),
+		directSkipTLS: newBaseTransport(&tls.Config{InsecureSkipVerify: true}),
 	}
+}
+
+func newBaseTransport(tlsCfg *tls.Config) *http.Transport {
+	return &http.Transport{
+		TLSClientConfig:       tlsCfg,
+		ForceAttemptHTTP2:     true,
+		DisableCompression:    true, // preserve raw Content-Encoding for inspection and controlled rewrite
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 2 * time.Second,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	}
+}
+
+func (s *Server) lifecycleContext() context.Context {
+	s.mu.RLock()
+	ctx := s.srvCtx
+	s.mu.RUnlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+func (s *Server) trackConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	s.activeConns[c] = struct{}{}
+	s.mu.Unlock()
+}
+
+func (s *Server) untrackConn(c net.Conn) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.activeConns, c)
+	s.mu.Unlock()
 }
 
 // UpdateConfig hot-reloads proxy runtime configuration.
@@ -96,6 +149,12 @@ func (s *Server) Start(listenAddr string) (int, error) {
 	}
 
 	s.mu.Lock()
+	if s.srvCancel != nil {
+		s.srvCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.srvCtx = ctx
+	s.srvCancel = cancel
 	s.ln = ln
 	s.httpSrv = srv
 	s.actualPort = port
@@ -107,7 +166,7 @@ func (s *Server) Start(listenAddr string) (int, error) {
 	return port, nil
 }
 
-// Stop gracefully shuts down the listener and releases all pending breakpoints.
+// Stop gracefully shuts down the listener, closes active hijacked connections, and releases pending breakpoints.
 func (s *Server) Stop(ctx context.Context) error {
 	if s.breakpoints != nil {
 		s.breakpoints.ReleaseAll()
@@ -117,7 +176,25 @@ func (s *Server) Stop(ctx context.Context) error {
 	s.httpSrv = nil
 	s.ln = nil
 	s.actualPort = 0
+	if s.srvCancel != nil {
+		s.srvCancel()
+	}
+	conns := make([]net.Conn, 0, len(s.activeConns))
+	for c := range s.activeConns {
+		conns = append(conns, c)
+		delete(s.activeConns, c)
+	}
 	s.mu.Unlock()
+
+	for _, c := range conns {
+		_ = c.Close()
+	}
+	if s.directTr != nil {
+		s.directTr.CloseIdleConnections()
+	}
+	if s.directSkipTLS != nil {
+		s.directSkipTLS.CloseIdleConnections()
+	}
 	if srv == nil {
 		return nil
 	}
@@ -150,13 +227,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	_, _, _, port := s.snapshotConfig()
-	if s.isSelfSetupRequest(r, port) {
+	if s.isDirectOrSelfTarget(r, port) {
 		switch r.URL.Path {
 		case "/cert", "/ca.crt":
 			serveCertDownload(w, s.ca)
 			return
 		case "/", "/setup":
 			serveSetupPage(w, r, port)
+			return
+		default:
+			// Block non-setup direct requests (e.g. /favicon.ico) and self-proxy recursion.
+			http.NotFound(w, r)
 			return
 		}
 	}
@@ -169,11 +250,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.handleHTTPExchange(w, r, false, r.RemoteAddr)
 }
 
-func (s *Server) isSelfSetupRequest(r *http.Request, port int) bool {
-	if r.URL.Path != "/setup" && r.URL.Path != "/cert" && r.URL.Path != "/ca.crt" && r.URL.Path != "/" {
-		return false
-	}
-	// Direct browser visit to http://<ip>:<port>/setup has empty r.URL.Host.
+func (s *Server) isDirectOrSelfTarget(r *http.Request, port int) bool {
+	// Origin-form request sent directly to the proxy listener (e.g. browser visiting /setup or /favicon.ico).
 	if r.URL.Host == "" {
 		return true
 	}
@@ -181,8 +259,11 @@ func (s *Server) isSelfSetupRequest(r *http.Request, port int) bool {
 	if hostLower == "gitdock.proxy" {
 		return true
 	}
+	if port > 0 && isSelfProxyAddr(r.URL.Host, port) {
+		return true
+	}
 	reqPort := r.URL.Port()
-	if reqPort == strconv.Itoa(port) && (hostLower == "127.0.0.1" || hostLower == "localhost" || isLocalInterfaceIP(hostLower)) {
+	if port > 0 && reqPort == strconv.Itoa(port) && isLocalInterfaceIP(hostLower) {
 		return true
 	}
 	return false
@@ -233,9 +314,12 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.trackConn(clientConn)
+	defer s.untrackConn(clientConn)
+
 	targetAddr := r.Host
-	if !strings.Contains(targetAddr, ":") {
-		targetAddr = net.JoinHostPort(targetAddr, "443")
+	if _, _, splitErr := net.SplitHostPort(targetAddr); splitErr != nil {
+		targetAddr = net.JoinHostPort(strings.Trim(targetAddr, "[]"), "443")
 	}
 	targetHost, _, _ := net.SplitHostPort(targetAddr)
 	if targetHost == "" {
@@ -247,7 +331,11 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cfg, _, _, _ := s.snapshotConfig()
+	cfg, _, _, selfPort := s.snapshotConfig()
+	if selfPort > 0 && (isSelfProxyAddr(targetAddr, selfPort) || (strings.HasSuffix(targetAddr, ":"+strconv.Itoa(selfPort)) && isLocalInterfaceIP(targetHost))) {
+		_ = clientConn.Close()
+		return
+	}
 	if !s.shouldDecryptHost(cfg, targetHost) {
 		s.handleTunnel(clientConn, targetAddr, targetHost, r.RemoteAddr)
 		return
@@ -414,12 +502,12 @@ func (s *Server) serveConnLoop(conn net.Conn, br *bufio.Reader, targetAddr, clie
 		req.URL.Host = req.Host
 
 		if isWebSocketUpgrade(req) {
-			rw := newConnResponseWriter(conn, br)
+			rw := newConnResponseWriter(conn, br, false)
 			s.handleWebSocket(rw, req, isTLS, clientAddr)
 			return
 		}
 
-		rw := newConnResponseWriter(conn, br)
+		rw := newConnResponseWriter(conn, br, req.Method == http.MethodHead)
 		s.handleHTTPExchange(rw, req, isTLS, clientAddr)
 		if err := rw.Finish(); err != nil {
 			return
@@ -571,7 +659,8 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 		// Stage 5 (Response Breakpoint)
 		resStatus, resHeaders, resBody, aborted := s.maybeApplyResponseBreakpoint(r.Context(), cfg, entryID, outMethod, origURL, resStatus, resHeaders, resBody, &matchedRules)
 		if aborted {
-			s.writeResponseWithThrottle(w, resStatus, resHeaders, resBody, downKbps, effLat)
+			setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
+			s.writeResponseWithThrottle(w, outMethod, resStatus, resHeaders, resBody, downKbps, effLat)
 			s.recordEntry(entryID, started, outMethod, scheme, origHost, r.URL.RequestURI(), origURL, mappedURL,
 				resStatus, "", "HTTP/1.1", clientAddr, localRes.Source,
 				outReqHeaders, reqBodyBytes, int64(len(reqBodyBytes)), reqTruncated,
@@ -579,8 +668,8 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			return
 		}
 
-		resHeaders.Set("Content-Length", strconv.Itoa(len(resBody)))
-		s.writeResponseWithThrottle(w, resStatus, resHeaders, resBody, downKbps, effLat)
+		setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
+		s.writeResponseWithThrottle(w, outMethod, resStatus, resHeaders, resBody, downKbps, effLat)
 		s.recordEntry(entryID, started, outMethod, scheme, origHost, r.URL.RequestURI(), origURL, mappedURL,
 			resStatus, http.StatusText(resStatus), "HTTP/1.1", clientAddr, localRes.Source,
 			outReqHeaders, reqBodyBytes, int64(len(reqBodyBytes)), reqTruncated,
@@ -610,7 +699,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	outReq.Header = outReqHeaders
 
 	if !reqTruncated {
-		rwReqBody, rwMatched := s.rules.ApplyRequestRewrite(origURL, outReq, reqBodyBytes)
+		rwReqBody, rwMatched, _ := s.rules.ApplyRequestRewriteWithSkipped(origURL, outReq, reqBodyBytes, false)
 		matchedRules = append(matchedRules, rwMatched...)
 		reqBodyBytes = rwReqBody
 		reqTotalSize = int64(len(reqBodyBytes))
@@ -619,8 +708,9 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			outReq.ContentLength = reqTotalSize
 		}
 	} else {
-		_, rwMatched := s.rules.ApplyRequestRewrite(origURL, outReq, nil)
+		_, rwMatched, rwSkipped := s.rules.ApplyRequestRewriteWithSkipped(origURL, outReq, nil, true)
 		matchedRules = append(matchedRules, rwMatched...)
+		skippedRules = append(skippedRules, rwSkipped...)
 		outReq.Body = io.NopCloser(WrapThrottledReader(bodyReader, upKbps, 0))
 		if r.ContentLength >= 0 {
 			outReq.ContentLength = r.ContentLength
@@ -628,8 +718,10 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	}
 
 	// Execute upstream request.
-	tr, upstreamDesc := s.buildUpstreamTransport(outReq.URL)
-	defer tr.CloseIdleConnections()
+	tr, upstreamDesc, closeTr := s.selectUpstreamTransport(outReq.URL)
+	if closeTr {
+		defer tr.CloseIdleConnections()
+	}
 
 	resp, err := tr.RoundTrip(outReq)
 	if err != nil {
@@ -736,7 +828,8 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 
 	resStatus, resHeaders, resBody, aborted := s.maybeApplyResponseBreakpoint(r.Context(), cfg, entryID, outMethod, origURL, resStatus, resHeaders, resBody, &matchedRules)
 	if aborted {
-		s.writeResponseWithThrottle(w, resStatus, resHeaders, resBody, downKbps, effLat)
+		setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
+		s.writeResponseWithThrottle(w, outMethod, resStatus, resHeaders, resBody, downKbps, effLat)
 		s.recordEntry(entryID, started, outMethod, scheme, origHost, r.URL.RequestURI(), origURL, mappedURL,
 			resStatus, "", resp.Proto, clientAddr, upstreamDesc,
 			outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated,
@@ -744,9 +837,8 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 		return
 	}
 
-	resHeaders.Del("Transfer-Encoding")
-	resHeaders.Set("Content-Length", strconv.Itoa(len(resBody)))
-	s.writeResponseWithThrottle(w, resStatus, resHeaders, resBody, downKbps, effLat)
+	setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
+	s.writeResponseWithThrottle(w, outMethod, resStatus, resHeaders, resBody, downKbps, effLat)
 
 	s.recordEntry(entryID, started, outMethod, scheme, origHost, r.URL.RequestURI(), origURL, mappedURL,
 		resStatus, resp.Status, resp.Proto, clientAddr, upstreamDesc,
@@ -888,9 +980,25 @@ func (s *Server) streamPassthroughResponse(
 		resHeaders, preview.Bytes(), total, truncated, matchedRules, skippedRules, false, "", false)
 }
 
-func (s *Server) writeResponseWithThrottle(w http.ResponseWriter, status int, headers http.Header, body []byte, downKbps, effLat int) {
+func setResponseLengthHeader(h http.Header, method string, status int, bodyLen int) {
+	h.Del("Transfer-Encoding")
+	if status == http.StatusNoContent || (status >= 100 && status < 200) {
+		h.Del("Content-Length")
+		return
+	}
+	if method == http.MethodHead || status == http.StatusNotModified {
+		// Preserve upstream Content-Length on HEAD/304 if present; do not overwrite with 0.
+		return
+	}
+	h.Set("Content-Length", strconv.Itoa(bodyLen))
+}
+
+func (s *Server) writeResponseWithThrottle(w http.ResponseWriter, method string, status int, headers http.Header, body []byte, downKbps, effLat int) {
 	copyHeaderToWriter(w.Header(), headers)
 	w.WriteHeader(status)
+	if method == http.MethodHead || status == http.StatusNoContent || status == http.StatusNotModified || (status >= 100 && status < 200) {
+		return
+	}
 	if len(body) > 0 {
 		tw := WrapThrottledWriter(w, downKbps, effLat)
 		_, _ = tw.Write(body)
@@ -1048,22 +1156,38 @@ func (s *Server) upstreamTLSConfig(host string) *tls.Config {
 	}
 }
 
-func (s *Server) buildUpstreamTransport(targetURL *url.URL) (*http.Transport, string) {
-	kind, addr, user, pass := s.resolveUpstreamRoute(targetURL.String())
+func normalizeUpstreamHostPort(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Host != "" {
+			return u.Host
+		}
+	}
+	return strings.TrimRight(s, "/")
+}
+
+func (s *Server) selectUpstreamTransport(targetURL *url.URL) (*http.Transport, string, bool) {
+	kind, rawAddr, user, pass := s.resolveUpstreamRoute(targetURL.String())
+	addr := normalizeUpstreamHostPort(rawAddr)
 	host := ""
 	if targetURL != nil {
 		host = targetURL.Hostname()
 	}
-	tr := &http.Transport{
-		TLSClientConfig:       s.upstreamTLSConfig(host),
-		ForceAttemptHTTP2:     true,
-		DisableCompression:    true, // preserve raw Content-Encoding for inspection and controlled rewrite
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ExpectContinueTimeout: 2 * time.Second,
+
+	if kind == "direct" {
+		tlsCfg := s.upstreamTLSConfig(host)
+		if tlsCfg.InsecureSkipVerify && s.directSkipTLS != nil {
+			return s.directSkipTLS, "direct", false
+		}
+		if !tlsCfg.InsecureSkipVerify && s.directTr != nil {
+			return s.directTr, "direct", false
+		}
 	}
 
+	tr := newBaseTransport(s.upstreamTLSConfig(host))
 	switch kind {
 	case "http":
 		proxyURL := &url.URL{Scheme: "http", Host: addr}
@@ -1071,7 +1195,7 @@ func (s *Server) buildUpstreamTransport(targetURL *url.URL) (*http.Transport, st
 			proxyURL.User = url.UserPassword(user, pass)
 		}
 		tr.Proxy = http.ProxyURL(proxyURL)
-		return tr, "HTTP " + addr
+		return tr, "HTTP " + addr, true
 	case "socks5":
 		var auth *xproxy.Auth
 		if user != "" {
@@ -1086,15 +1210,15 @@ func (s *Server) buildUpstreamTransport(targetURL *url.URL) (*http.Transport, st
 					return dialer.Dial(network, address)
 				}
 			}
-			return tr, "SOCKS5 " + addr
+			return tr, "SOCKS5 " + addr, true
 		}
 	}
-	tr.DialContext = (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext
-	return tr, "direct"
+	return tr, "direct", true
 }
 
 func (s *Server) dialUpstream(ctx context.Context, network, addr, targetURL string) (net.Conn, error) {
-	kind, proxyAddr, user, pass := s.resolveUpstreamRoute(targetURL)
+	kind, rawProxyAddr, user, pass := s.resolveUpstreamRoute(targetURL)
+	proxyAddr := normalizeUpstreamHostPort(rawProxyAddr)
 	baseDialer := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 
 	switch kind {
@@ -1140,6 +1264,9 @@ func (s *Server) dialUpstream(ctx context.Context, network, addr, targetURL stri
 		if resp.StatusCode != http.StatusOK {
 			_ = conn.Close()
 			return nil, fmt.Errorf("upstream HTTP proxy CONNECT failed: %s", resp.Status)
+		}
+		if br.Buffered() > 0 {
+			return &bufferedConn{Conn: conn, br: br}, nil
 		}
 		return conn, nil
 	default:
@@ -1356,14 +1483,17 @@ type connResponseWriter struct {
 	wroteHeader bool
 	chunked     bool
 	closeAfter  bool
+	isHead      bool
+	noBody      bool
 }
 
-func newConnResponseWriter(conn net.Conn, br *bufio.Reader) *connResponseWriter {
+func newConnResponseWriter(conn net.Conn, br *bufio.Reader, isHead bool) *connResponseWriter {
 	return &connResponseWriter{
 		conn:   conn,
 		br:     br,
 		bw:     bufio.NewWriter(conn),
 		header: make(http.Header),
+		isHead: isHead,
 	}
 }
 
@@ -1376,7 +1506,8 @@ func (cw *connResponseWriter) WriteHeader(statusCode int) {
 		return
 	}
 	cw.wroteHeader = true
-	if cw.header.Get("Content-Length") == "" && statusCode >= 200 && statusCode != http.StatusNoContent && statusCode != http.StatusNotModified {
+	cw.noBody = cw.isHead || statusCode == http.StatusNoContent || statusCode == http.StatusNotModified || (statusCode >= 100 && statusCode < 200)
+	if !cw.noBody && cw.header.Get("Content-Length") == "" {
 		cw.chunked = true
 		cw.header.Set("Transfer-Encoding", "chunked")
 	}
@@ -1393,8 +1524,8 @@ func (cw *connResponseWriter) Write(p []byte) (int, error) {
 	if !cw.wroteHeader {
 		cw.WriteHeader(http.StatusOK)
 	}
-	if len(p) == 0 {
-		return 0, nil
+	if cw.noBody || len(p) == 0 {
+		return len(p), nil
 	}
 	if cw.chunked {
 		if _, err := fmt.Fprintf(cw.bw, "%x\r\n", len(p)); err != nil {

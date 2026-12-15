@@ -40,6 +40,15 @@ func TestProxyServerEndToEnd(t *testing.T) {
 		case "/api/hello":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"msg":"from-upstream"}`))
+		case "/no-content":
+			w.WriteHeader(http.StatusNoContent)
+		case "/head-check":
+			w.Header().Set("Content-Length", "1234")
+			w.WriteHeader(http.StatusOK)
+		case "/upload-big":
+			n, _ := io.Copy(io.Discard, r.Body)
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = fmt.Fprintf(w, "received:%d", n)
 		case "/big":
 			w.Header().Set("Content-Type", "application/octet-stream")
 			// Chunked response (> 2MB, no Content-Length set)
@@ -146,6 +155,15 @@ func TestProxyServerEndToEnd(t *testing.T) {
 					Pattern:      "ws://prod-ws.local/ws*",
 					TargetURL:    strings.Replace(upHTTP.URL, "http://", "ws://", 1) + "/ws",
 					PreservePath: false,
+				},
+				{
+					ID:        "r-req-big",
+					Name:      "RewriteBigReq",
+					Enabled:   true,
+					Type:      RuleTypeRewriteRequest,
+					MatchType: MatchTypeWildcard,
+					Pattern:   upHTTP.URL + "/upload-big*",
+					BodyMod:   BodyMod{Mode: "replace_all", Content: "small"},
 				},
 			},
 		},
@@ -324,5 +342,45 @@ func TestProxyServerEndToEnd(t *testing.T) {
 	certResp.Body.Close()
 	if certResp.StatusCode != 200 || !strings.Contains(string(certBody), "BEGIN CERTIFICATE") {
 		t.Fatalf("unexpected /cert response: status=%d", certResp.StatusCode)
+	}
+
+	// 7. Direct /favicon.ico to proxy port must return 404 immediately (no infinite self-proxy recursion).
+	favResp, err := directClient.Get(fmt.Sprintf("http://127.0.0.1:%d/favicon.ico", port))
+	if err != nil {
+		t.Fatalf("GET /favicon.ico: %v", err)
+	}
+	favResp.Body.Close()
+	if favResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for /favicon.ico on proxy port, got %d", favResp.StatusCode)
+	}
+
+	// 8. 204 No Content must omit Content-Length; HEAD must preserve upstream Content-Length.
+	ncResp, err := client.Get(upHTTP.URL + "/no-content")
+	if err != nil {
+		t.Fatalf("GET /no-content: %v", err)
+	}
+	ncResp.Body.Close()
+	if ncResp.StatusCode != http.StatusNoContent || ncResp.Header.Get("Content-Length") != "" {
+		t.Fatalf("unexpected 204 response: status=%d cl=%q", ncResp.StatusCode, ncResp.Header.Get("Content-Length"))
+	}
+	headResp, err := client.Head(upHTTP.URL + "/head-check")
+	if err != nil {
+		t.Fatalf("HEAD /head-check: %v", err)
+	}
+	headResp.Body.Close()
+	if headResp.Header.Get("Content-Length") != "1234" {
+		t.Fatalf("expected HEAD Content-Length=1234 preserved, got %q", headResp.Header.Get("Content-Length"))
+	}
+
+	// 9. >2MB request body hitting Request Body Rewrite must stream full 3MB unmodified & record skipped rule.
+	bigUpload := bytes.Repeat([]byte("U"), 3*1024*1024)
+	upResp, err := client.Post(upHTTP.URL+"/upload-big", "application/octet-stream", bytes.NewReader(bigUpload))
+	if err != nil {
+		t.Fatalf("POST /upload-big: %v", err)
+	}
+	upBody, _ := io.ReadAll(upResp.Body)
+	upResp.Body.Close()
+	if string(upBody) != fmt.Sprintf("received:%d", len(bigUpload)) {
+		t.Fatalf("expected upstream to receive full 3MB upload, got %q", string(upBody))
 	}
 }

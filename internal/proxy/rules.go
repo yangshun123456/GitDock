@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"fmt"
 	"io"
 	"mime"
@@ -494,13 +495,23 @@ func hasBodyMod(bm BodyMod) bool {
 }
 
 // ApplyRequestRewrite sequentially composes all matching Request Rewrite rules.
-func (e *RuleEngine) ApplyRequestRewrite(origURL string, req *http.Request, body []byte) ([]byte, []string) {
+// When skipBodyMod is true (e.g., request body exceeded 2MB cap), BodyMod mutations are skipped
+// and returned in skippedBodyRules without altering Content-Length or Content-Encoding.
+func (e *RuleEngine) ApplyRequestRewrite(origURL string, req *http.Request, body []byte, skipBodyMod ...bool) ([]byte, []string) {
+	skipBody := len(skipBodyMod) > 0 && skipBodyMod[0]
+	out, matched, _ := e.ApplyRequestRewriteWithSkipped(origURL, req, body, skipBody)
+	return out, matched
+}
+
+// ApplyRequestRewriteWithSkipped applies matching request rewrite rules and reports any body rewrites skipped due to size limits.
+func (e *RuleEngine) ApplyRequestRewriteWithSkipped(origURL string, req *http.Request, body []byte, skipBodyMod bool) ([]byte, []string, []SkippedRuleInfo) {
 	e.mu.RLock()
 	rules := e.rules
 	e.mu.RUnlock()
 
 	curBody := body
 	var matched []string
+	var skipped []SkippedRuleInfo
 	for _, cr := range rules {
 		if cr.rule.Type != RuleTypeRewriteRequest {
 			continue
@@ -516,6 +527,14 @@ func (e *RuleEngine) ApplyRequestRewrite(origURL string, req *http.Request, body
 			req.URL.RawQuery = q.Encode()
 		}
 		if hasBodyMod(cr.rule.BodyMod) {
+			if skipBodyMod {
+				skipped = append(skipped, SkippedRuleInfo{
+					RuleName: cr.displayName(),
+					Stage:    "rewrite_request",
+					Reason:   "请求体超出 2MB 上限，已自动跳过请求体改包",
+				})
+				continue
+			}
 			next, changed := applyBodyMod(curBody, cr.rule.BodyMod)
 			if changed {
 				curBody = next
@@ -525,12 +544,12 @@ func (e *RuleEngine) ApplyRequestRewrite(origURL string, req *http.Request, body
 			}
 		}
 	}
-	return curBody, matched
+	return curBody, matched, skipped
 }
 
 // ApplyResponseRewrite sequentially composes all matching Response Rewrite rules.
-// If any matching rule modifies the body of a compressed response (gzip/deflate/br),
-// it decompresses first, applies mutations in order, removes Content-Encoding, and updates Content-Length.
+// If any matching rule actually mutates the body of a compressed response (gzip/deflate/br),
+// it decompresses using the original Content-Encoding, applies mutations in order, removes Content-Encoding, and updates Content-Length.
 func (e *RuleEngine) ApplyResponseRewrite(
 	origURL string,
 	method string,
@@ -546,8 +565,12 @@ func (e *RuleEngine) ApplyResponseRewrite(
 	if outHeaders == nil {
 		outHeaders = make(http.Header)
 	}
+	// Snapshot original Content-Encoding BEFORE header mods can delete it.
+	origEncoding := outHeaders.Get("Content-Encoding")
+
 	outStatus := status
 	outBody := rawBody
+	var workingBody []byte
 	var matched []string
 	bodyMutated := false
 	decompressed := false
@@ -567,25 +590,27 @@ func (e *RuleEngine) ApplyResponseRewrite(
 
 		if hasBodyMod(cr.rule.BodyMod) {
 			if !decompressed {
-				enc := outHeaders.Get("Content-Encoding")
-				if enc != "" {
-					decoded, err := DecodeBody(enc, outBody)
+				if origEncoding != "" {
+					decoded, err := DecodeBody(origEncoding, rawBody)
 					if err != nil {
-						return outStatus, outHeaders, outBody, matched, fmt.Errorf("decode %s body for rewrite: %w", enc, err)
+						return outStatus, outHeaders, rawBody, matched, fmt.Errorf("decode %s body for rewrite: %w", origEncoding, err)
 					}
-					outBody = decoded
+					workingBody = decoded
+				} else {
+					workingBody = rawBody
 				}
 				decompressed = true
 			}
-			next, changed := applyBodyMod(outBody, cr.rule.BodyMod)
+			next, changed := applyBodyMod(workingBody, cr.rule.BodyMod)
 			if changed {
-				outBody = next
+				workingBody = next
 				bodyMutated = true
 			}
 		}
 	}
 
 	if bodyMutated {
+		outBody = workingBody
 		outHeaders.Del("Content-Encoding")
 		outHeaders.Del("Transfer-Encoding")
 		outHeaders.Set("Content-Length", strconv.Itoa(len(outBody)))
@@ -675,6 +700,15 @@ func DecodeBody(contentEncoding string, raw []byte) ([]byte, error) {
 			}
 			cur = decoded
 		case "deflate":
+			// Per RFC 9110, HTTP deflate is zlib-wrapped (RFC 1950); fall back to raw deflate (RFC 1951).
+			if zr, err := zlib.NewReader(bytes.NewReader(cur)); err == nil {
+				decoded, rErr := io.ReadAll(zr)
+				_ = zr.Close()
+				if rErr == nil {
+					cur = decoded
+					continue
+				}
+			}
 			fr := flate.NewReader(bytes.NewReader(cur))
 			decoded, rErr := io.ReadAll(fr)
 			_ = fr.Close()

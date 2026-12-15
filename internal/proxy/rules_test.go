@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"compress/zlib"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,19 @@ import (
 
 	"github.com/andybalholm/brotli"
 )
+
+func compressZlibDeflate(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatalf("zlib write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zlib close: %v", err)
+	}
+	return buf.Bytes()
+}
 
 func compressGzip(t *testing.T, data []byte) []byte {
 	t.Helper()
@@ -215,6 +229,7 @@ func TestRuleEnginePipelineAndSecurity(t *testing.T) {
 		body     []byte
 	}{
 		{"gzip", compressGzip(t, origPayload)},
+		{"deflate", compressZlibDeflate(t, origPayload)},
 		{"br", compressBrotli(t, origPayload)},
 	} {
 		hdr := http.Header{
@@ -242,5 +257,41 @@ func TestRuleEnginePipelineAndSecurity(t *testing.T) {
 		if outHdr.Get("X-Step-1") != "yes" || outHdr.Get("X-Step-2") != "yes" {
 			t.Fatalf("(%s) expected composed headers, got %v", tc.encoding, outHdr)
 		}
+	}
+
+	// 6. Unmutated BodyMod (empty Find) must keep compressed bytes and Content-Encoding intact.
+	noopEng := NewRuleEngine([]RuleGroup{{
+		ID: "g-noop", Name: "Noop", Enabled: true,
+		Rules: []Rule{{
+			ID: "r-noop", Name: "EmptyFind", Enabled: true, Type: RuleTypeRewriteResponse,
+			MatchType: MatchTypeWildcard, Pattern: "https://api.example.com/*",
+			BodyMod: BodyMod{Mode: "string_replace", Find: "", Replace: "x"},
+		}, {
+			ID: "r-req-body", Name: "ReqBodyRewrite", Enabled: true, Type: RuleTypeRewriteRequest,
+			MatchType: MatchTypeWildcard, Pattern: "https://api.example.com/*",
+			BodyMod: BodyMod{Mode: "replace_all", Content: "tiny"},
+		}},
+	}})
+	gzOrig := compressGzip(t, origPayload)
+	hdr := http.Header{
+		"Content-Encoding": []string{"gzip"},
+		"Content-Length":   []string{strconv.Itoa(len(gzOrig))},
+	}
+	_, outHdr, outBody, _, err := noopEng.ApplyResponseRewrite("https://api.example.com/x", "GET", 200, hdr, gzOrig)
+	if err != nil {
+		t.Fatalf("noop rewrite error: %v", err)
+	}
+	if outHdr.Get("Content-Encoding") != "gzip" || !bytes.Equal(outBody, gzOrig) {
+		t.Fatalf("unmutated BodyMod corrupted compressed response: enc=%q len=%d", outHdr.Get("Content-Encoding"), len(outBody))
+	}
+
+	// 7. Request rewrite with skipBodyMod=true must preserve Content-Length/Content-Encoding and return skipped rule.
+	req, _ := http.NewRequest("POST", "https://api.example.com/upload", nil)
+	req.Header.Set("Content-Encoding", "gzip")
+	req.Header.Set("Content-Length", "3145728")
+	req.ContentLength = 3145728
+	_, _, skipped := noopEng.ApplyRequestRewriteWithSkipped("https://api.example.com/upload", req, nil, true)
+	if len(skipped) != 1 || req.Header.Get("Content-Length") != "3145728" || req.Header.Get("Content-Encoding") != "gzip" {
+		t.Fatalf("skipBodyMod did not preserve headers or record skipped rule: skipped=%+v hdr=%v", skipped, req.Header)
 	}
 }
