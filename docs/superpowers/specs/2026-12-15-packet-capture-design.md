@@ -23,7 +23,7 @@
 3. **重发与导出**：一键重放（Replay）、编辑重发（Composer）、一键复制为 cURL、HAR 1.2 导入与导出。
 4. **完整改包与调试能力**：支持 Map Local、Map Remote、Rewrite（修改请求/响应 Header/Query/Body）、Mock（自定义状态码/头/响应体）、实时断点拦截（Breakpoint，请求前与响应后均支持暂停修改并放行/中止）以及弱网限速（Throttle）。
 5. **无痛接入与共存**：一键接管系统代理；自动备份原系统代理；自动探测本机已有代理（如 Clash/Surge）并串联为上游代理不冲断网络；支持手工/手机局域网扫码协同（配代理说明 + 一键下载根证书）与内置证书安装引导。
-6. **与 GitDock 融合**：作为「工具箱」第 6 项接入，支持一键折叠工具箱左侧菜单进入全宽模式；切离工具箱后后台持续抓包保活，顶部「工具」按钮展示状态角标；打通「一键发送到内置 JSON 转换」。
+6. **与 GitDock 融合**：作为「工具箱」第 6 项接入，支持一键折叠工具箱左侧菜单进入全宽模式；**离开抓包页面时（切到工具箱其他工具、返回工作区或打开设置页）自动停止抓包并还原系统代理**（已捕获的内存列表保留供切回查看），避免后台遗忘代理；打通「一键发送到内置 JSON 转换」。
 
 ### 2.2 非目标（Non-Goals）
 1. **不做网卡级底层抓包（类 Wireshark / libpcap / Npcap）**：不捕获非代理的裸 TCP/UDP/ICMP/DNS 包，不引入 CGO 或内核驱动。
@@ -90,8 +90,9 @@ internal/proxy/
 ### 5.2 前端模块划分（`frontend/src/`）
 
 - **状态层**：`frontend/src/stores/proxy.ts`（Pinia Store）
-  - 独立于 `ToolsModal` 生命周期挂载/保活：在 `App.vue` 顶层监听后端代理事件，切出「工具箱」或切回 Git/代码视图时**不清空列表、不中断抓包、不断开监听**。
-  - 维护运行状态（`running`、`port`、`sysProxyEnabled`、`upstreamLabel`、`pendingBreakpointCount`），供顶部 `MainToolbar.vue` 的「工具」按钮渲染状态角标。
+  - 独立维护抓包会话列表与配置状态（离开抓包页面时保留已抓取的记录不清空，方便切回查看或发往 JSON 转换）。
+  - **页面离开自动停抓**：监听当前激活视图与工具页状态，一旦用户离开抓包页面（切到工具箱内其他工具、关闭工具箱返回工作区、或打开设置页），若 `status.running === true` 则自动调用 `stop()` 停止监听、放行全部挂起断点并还原系统代理。
+  - 维护运行状态（`running`、`port`、`sysProxyEnabled`、`upstreamLabel`、`pendingBreakpointCount`），在抓包运行期间供状态展示。
 - **界面层**：`frontend/src/components/proxy/`
   - `PacketCaptureTool.vue`：主三栏工作台容器（顶部控制栏 + 左域名/分组树 + 中请求虚拟列表 + 右请求/响应详情），支持触发父级 `ToolsModal.vue` 折叠/展开工具箱左侧菜单。
   - `RequestDetailPane.vue`：Request / Response 双标签详情（Overview、Headers、Query、Cookies、Body［复用 CodeMirror 6 + `JsonTreeNode` + 图片预览 + Raw］、WebSocket Frames），内置「复制 cURL」「重放」「编辑重发」「发送到 JSON 转换」。

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 在 GitDock 内部嵌入一款跨平台（macOS + Windows）、零 CGO 的全能 HTTP/HTTPS/WebSocket 抓包与调试工具，挂接在「工具箱」第 6 项并支持侧栏折叠、后台保活、系统代理与 PAC/SOCKS5 自动串联、6 阶段改包管线、实时断点、手机扫码协同、HAR 1.2 导入导出以及一键发送到内置 JSON 转换工具。
+**Goal:** 在 GitDock 内部嵌入一款跨平台（macOS + Windows）、零 CGO 的全能 HTTP/HTTPS/WebSocket 抓包与调试工具，挂接在「工具箱」第 6 项并支持侧栏折叠、离开抓包页自动停止抓包并还原系统代理、系统代理与 PAC/SOCKS5 自动串联、6 阶段改包管线、实时断点、手机扫码协同、HAR 1.2 导入导出以及一键发送到内置 JSON 转换工具。
 
 **Architecture:** 后端基于 Go 1.26 标准库（`net/http`、`crypto/tls`、`crypto/x509`）+ 已有依赖（`golang.org/x/net`、`gorilla/websocket`）+ 纯 Go 的 `goja`（PAC 解析）与 `brotli` 解压，构建自研 `internal/proxy` 包；通过 `app.go` 挂载 `proxy.Manager` 并在 `startup`/`shutdown` 及进程信号中保障系统代理零残留。前端通过顶层常驻 Pinia Store (`stores/proxy.ts`) 接收 80ms 节流的摘要事件流，在 `ToolsModal.vue` 内渲染可全宽折叠的三栏工作台与调试抽屉/弹窗，按需拉取请求详情并复用 CodeMirror 6 与 `JsonTreeNode`。
 
@@ -14,7 +14,7 @@
 
 - **零 CGO 双平台构建**：必须通过 `CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build ./...` 与本机 `go test ./...`，不得引入任何 CGO 依赖或系统驱动。
 - **配置目录规范**：所有持久化数据存放于 `<os.UserConfigDir()>/GitDock/proxy/` 下（`ca.crt`、`ca.key` 权限 `0600`、`config.json`、`sysproxy-backup.json`）。
-- **系统代理防断网红线**：开启系统代理前必须原子落盘 `sysproxy-backup.json`；关闭抓包、应用正常退出、收到 `SIGINT`/`SIGTERM` 及崩溃后下次启动均必须完整还原原代理（含 macOS `webproxy`/`securewebproxy`/`socksfirewallproxy`/`autoproxyurl` 与 Windows 注册表 `ProxyEnable`/`ProxyServer`/`ProxyOverride`/`AutoConfigURL`）。
+- **系统代理防断网红线**：开启系统代理前必须原子落盘 `sysproxy-backup.json`；**离开抓包页面**、关闭抓包、应用正常退出、收到 `SIGINT`/`SIGTERM` 及崩溃后下次启动均必须完整还原原代理（含 macOS `webproxy`/`securewebproxy`/`socksfirewallproxy`/`autoproxyurl` 与 Windows 注册表 `ProxyEnable`/`ProxyServer`/`ProxyOverride`/`AutoConfigURL`）。
 - **防回环与局域网安全**：绝不把 GitDock 自身监听端口串联为上游代理；默认监听 `127.0.0.1:8899`，局域网模式（`0.0.0.0:<port>`）不持久化、重启自动回落本机。
 - **内存与大流红线**：默认保留最近 `3000` 条记录（可调 `500~10000`），单条 Body 捕获上限 `2MB`；WS 单连接上限 `1000` 帧、单帧截断 `256KB`；列表仅推送摘要、点选再拉详情。
 - **规则与断点红线**：断点默认超时 `120s` 自动放行，停抓或关闭断点开关时立刻全量放行；Map Local 目录映射必须防路径穿越；V1 与现有模块仅打通「一键发送到内置 JSON 转换」。
@@ -550,19 +550,19 @@ git commit -m "feat(proxy): wire proxy manager into Wails lifecycle and frontend
 
 ---
 
-### Task 11: 前端全局保活 Pinia Store、工具箱折叠侧栏、顶栏角标与 JSON 联动
+### Task 11: 前端 Pinia Store、离开抓包页自动停抓、工具箱折叠侧栏与 JSON 联动
 
 **Files:**
 - Create: `frontend/src/stores/proxy.ts`
 - Test: `frontend/src/stores/proxy.spec.ts`
-- Modify: `frontend/src/App.vue` (挂载初始化 `useProxyStore().init()`、监听系统代理恢复提示 toast)
-- Modify: `frontend/src/components/MainToolbar.vue` (在「工具」按钮展示抓包录制绿点 / 命中断点红点计数角标)
-- Modify: `frontend/src/components/ToolsModal.vue` (新增 `packet-capture` 第 6 项、左侧工具栏可折叠状态、暴露 `sendToJsonTool` 切换并格式化)
+- Modify: `frontend/src/App.vue` (挂载初始化 `useProxyStore().init()`、监听系统代理恢复提示 toast，并将 `settingsOpen` 或页面可见状态传给 `ToolsModal` 触发离页自动停抓)
+- Modify: `frontend/src/components/MainToolbar.vue` (在「工具」按钮展示抓包状态/断点角标)
+- Modify: `frontend/src/components/ToolsModal.vue` (新增 `packet-capture` 第 6 项、左侧工具栏可折叠状态、监听 `isPacketCaptureVisible` 从 `true -> false` 时自动调用 `proxy.stop()` 并保留已有列表、暴露 `sendToJsonTool` 切换并格式化)
 
 **Interfaces:**
 - Consumes: Proxy API & events from Task 10
 - Produces:
-  - `useProxyStore()`：状态 `status`, `config`, `certStatus`, `entries`, `selectedId`, `selectedDetail`, `pendingBreakpoints`, `filters`；动作 `init()`, `start()`, `stop()`, `toggleSystemProxy()`, `selectEntry(id)`, `clear()`, `addHttpsRule()`, `resolveBreakpoint()`, `replay()`, `sendCustomRequest()`
+  - `useProxyStore()`：状态 `status`, `config`, `certStatus`, `entries`, `selectedId`, `selectedDetail`, `pendingBreakpoints`, `filters`；动作 `init()`, `start()`, `stop()`, `handlePageVisibilityChange(visible: boolean)`, `toggleSystemProxy()`, `selectEntry(id)`, `clear()`, `addHttpsRule()`, `resolveBreakpoint()`, `replay()`, `sendCustomRequest()`
   - `ToolsModal.vue` 内 `sidebarCollapsed` 控制与 `@send-to-json` 事件处理
 
 - [ ] **Step 1: 编写 `frontend/src/stores/proxy.spec.ts` 失败测试**
@@ -572,6 +572,7 @@ git commit -m "feat(proxy): wire proxy manager into Wails lifecycle and frontend
 // 1. 收到 proxy:entries-batch 事件时按 maxEntries 上限裁剪，并正确计算 domainTree 聚合计数
 // 2. 多条件过滤（域名、方法、状态码区间 2xx/4xx/5xx、内容类型、关键字）准确返回子集
 // 3. 收到 proxy:breakpoint-hit / proxy:breakpoint-resolved 时正确维护 pendingBreakpoints 数量
+// 4. 正在抓包（status.running===true）时调用 handlePageVisibilityChange(false) 自动触发 ProxyStop()，且保留 entries 不清空；未抓包时调用不触发多余停止请求
 ```
 
 - [ ] **Step 2: 运行测试确认失败**
@@ -581,8 +582,9 @@ Expected: FAIL.
 
 - [ ] **Step 3: 实现 `frontend/src/stores/proxy.ts` 并接入 `App.vue`, `MainToolbar.vue`, `ToolsModal.vue`**
 
+- `proxy.ts`: 实现 `handlePageVisibilityChange(visible: boolean)`——当 `visible === false && status.running` 时自动调用 `stop()` 停止监听、释放断点并还原系统代理，但保留内存中的 `entries` 列表供切回查看。
+- `ToolsModal.vue`: 计算 `isPacketCaptureActive = open && !settingsOpen && activeTool === 'packet-capture'`，用 `watch` 监听其变为 `false` 时立即触发 `proxy.handlePageVisibilityChange(false)`；添加第 6 项 `packet-capture`（`badge: 'PKT'`）；侧栏支持折叠按钮（折叠后收起 `w-44` 工具菜单，顶部保留快速展开按钮）；提供 `handleSendToJson(text: string)` 切到 `activeTool = 'json'`（同步自动停抓）、填入文本并立即调用 `handleFormat()`。
 - `MainToolbar.vue`: 当 `proxy.status.running` 为真在「工具」按钮右上角显示绿色录制点；当 `proxy.pendingBreakpoints.length > 0` 显示红色闪烁数字角标。
-- `ToolsModal.vue`: 添加第 6 项 `packet-capture`（`badge: 'PKT'`）；侧栏支持折叠按钮（折叠后收起 `w-44` 工具菜单，顶部保留快速展开按钮）；提供 `handleSendToJson(text: string)` 切到 `activeTool = 'json'`、填入文本并立即调用 `handleFormat()`。
 
 - [ ] **Step 4: 运行前端测试与构建确认通过并提交**
 
