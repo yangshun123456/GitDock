@@ -14,7 +14,12 @@ import {
   type ProxyStatusGroupFilter
 } from '../../stores/proxy'
 import UiCheckbox from '../UiCheckbox.vue'
+import BreakpointDrawer from './BreakpointDrawer.vue'
+import CertAndProxyModal from './CertAndProxyModal.vue'
+import ComposerModal from './ComposerModal.vue'
+import MobileConnectModal from './MobileConnectModal.vue'
 import RequestDetailPane from './RequestDetailPane.vue'
+import RulesDrawer from './RulesDrawer.vue'
 
 const props = defineProps<{
   sidebarCollapsed: boolean
@@ -314,7 +319,7 @@ function closeContextMenu() {
 function onGlobalKeyDown(ev: KeyboardEvent) {
   if (ev.key === 'Escape') {
     closeContextMenu()
-    rulesDrawerOpen.value = false
+    closeRulesDrawer()
     breakpointDrawerOpen.value = false
     composerModalOpen.value = false
     certModalOpen.value = false
@@ -593,6 +598,26 @@ function openBlankComposer() {
 function openRulesDrawer(seed: ProxyRuleDraftSeed | null) {
   ruleDraftSeed.value = seed
   rulesDrawerOpen.value = true
+}
+
+function closeRulesDrawer() {
+  rulesDrawerOpen.value = false
+  ruleDraftSeed.value = null
+}
+
+function handleComponentToast(payload: { type: 'success' | 'info' | 'warning' | 'error'; message: string }) {
+  showToast(payload.type, payload.message, payload.type === 'error' ? 3500 : 2600)
+}
+
+async function releaseAllBreakpointsQuick() {
+  if (proxy.pendingBreakpoints.length === 0) return
+  const ids = proxy.pendingBreakpoints.map((b) => b.id)
+  await Promise.all(ids.map((id) => proxy.resolveBreakpoint({ id, action: 'continue' })))
+  if (proxy.errorMessage) {
+    showToast('error', `全部放行失败：${proxy.errorMessage}`, 3500)
+  } else {
+    showToast('success', `已放行全部 ${ids.length} 个挂起断点`)
+  }
 }
 
 async function createRuleFromEntry(entry: ProxyEntrySummary, type: ProxyRuleType) {
@@ -941,6 +966,38 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
       style="background: rgba(226, 164, 59, 0.14); border-color: rgba(226, 164, 59, 0.4); color: var(--gk-amber);"
     >
       <span class="truncate">{{ proxy.status.lastError || proxy.status.pacError }}</span>
+    </div>
+
+    <!-- Pending Breakpoint Quick Switch Banner -->
+    <div
+      v-if="proxy.pendingBreakpointCount > 0 && !breakpointDrawerOpen"
+      class="px-3.5 py-1.5 border-b text-[11.5px] flex items-center justify-between gap-2 shrink-0"
+      style="background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.42); color: var(--gk-text);"
+    >
+      <div class="flex items-center gap-2 min-w-0">
+        <span class="w-2 h-2 rounded-full bg-red-500 animate-pulse shrink-0" />
+        <span class="font-medium truncate">
+          有 {{ proxy.pendingBreakpointCount }} 个请求/响应命中断点正挂起等待处理
+        </span>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          type="button"
+          class="px-2.5 py-0.5 rounded font-semibold cursor-pointer"
+          style="background: var(--gk-red); color: #ffffff;"
+          @click="breakpointDrawerOpen = true"
+        >
+          立即处理断点
+        </button>
+        <button
+          type="button"
+          class="px-2.5 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="border: 1px solid var(--gk-border); color: var(--gk-text); background: var(--gk-inset);"
+          @click="releaseAllBreakpointsQuick"
+        >
+          全部放行
+        </button>
+      </div>
     </div>
 
     <!-- Three-Pane Main Workbench -->
@@ -1487,144 +1544,38 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
       {{ toastState.message }}
     </div>
 
-    <!-- Task 13 Modals & Drawers Slot: clean state-bound dialogs ready to mount RulesDrawer / BreakpointDrawer / ComposerModal / CertAndProxyModal / MobileConnectModal -->
-    <div
-      v-if="rulesDrawerOpen"
-      class="fixed inset-0 z-40 flex justify-end"
-      style="background: rgba(0, 0, 0, 0.42);"
-      @click.self="rulesDrawerOpen = false"
-    >
-      <div
-        class="w-[460px] max-w-[92vw] h-full border-l flex flex-col p-4 gap-3 text-xs"
-        style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
-      >
-        <div class="flex items-center justify-between border-b pb-2" style="border-color: var(--gk-divider);">
-          <span class="text-sm font-semibold">抓包规则库</span>
-          <button type="button" class="px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer" @click="rulesDrawerOpen = false">
-            关闭
-          </button>
-        </div>
-        <div v-if="ruleDraftSeed" class="p-2.5 rounded border space-y-1" style="background: var(--gk-inset); border-color: var(--gk-border);">
-          <div class="font-semibold" style="color: var(--gk-teal);">已捕获预填规则模板（{{ ruleDraftSeed.type }}）</div>
-          <div class="font-mono-code break-all" style="color: var(--gk-muted);">{{ ruleDraftSeed.method }} {{ ruleDraftSeed.url }}</div>
-        </div>
-        <div style="color: var(--gk-muted);">
-          当前共有 {{ proxy.config.ruleGroups.length }} 个规则分组，{{ activeRuleCount }} 条启用中的规则。完整规则编辑器将于下一步挂载。
-        </div>
-      </div>
-    </div>
+    <!-- Mounted Task 13 Drawers & Modals -->
+    <RulesDrawer
+      :open="rulesDrawerOpen"
+      :draft-seed="ruleDraftSeed"
+      @close="closeRulesDrawer"
+      @toast="handleComponentToast"
+    />
 
-    <div
-      v-if="breakpointDrawerOpen"
-      class="fixed inset-0 z-40 flex justify-end"
-      style="background: rgba(0, 0, 0, 0.42);"
-      @click.self="breakpointDrawerOpen = false"
-    >
-      <div
-        class="w-[460px] max-w-[92vw] h-full border-l flex flex-col p-4 gap-3 text-xs"
-        style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
-      >
-        <div class="flex items-center justify-between border-b pb-2" style="border-color: var(--gk-divider);">
-          <span class="text-sm font-semibold">实时断点拦截队列 ({{ proxy.pendingBreakpointCount }})</span>
-          <button type="button" class="px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer" @click="breakpointDrawerOpen = false">
-            关闭
-          </button>
-        </div>
-        <div v-if="proxy.pendingBreakpoints.length === 0" style="color: var(--gk-dim);">
-          当前没有挂起的断点请求或响应。
-        </div>
-        <div v-else class="space-y-2 overflow-y-auto">
-          <div
-            v-for="bp in proxy.pendingBreakpoints"
-            :key="bp.id"
-            class="p-2.5 rounded border space-y-1.5"
-            style="background: var(--gk-inset); border-color: var(--gk-border);"
-          >
-            <div class="flex items-center justify-between gap-2">
-              <span class="font-semibold" style="color: var(--gk-amber);">{{ bp.stage }} · {{ bp.ruleName }}</span>
-              <button
-                type="button"
-                class="px-2 py-0.5 rounded cursor-pointer font-semibold"
-                style="background: var(--gk-green-btn-active); color: #fff;"
-                @click="proxy.resolveBreakpoint({ id: bp.id, action: 'continue' })"
-              >
-                直接放行
-              </button>
-            </div>
-            <div class="font-mono-code break-all" style="color: var(--gk-text);">{{ bp.method }} {{ bp.url }}</div>
-          </div>
-        </div>
-      </div>
-    </div>
+    <BreakpointDrawer
+      :open="breakpointDrawerOpen"
+      @close="breakpointDrawerOpen = false"
+      @toast="handleComponentToast"
+    />
 
-    <div
-      v-if="composerModalOpen"
-      class="fixed inset-0 z-40 flex items-center justify-center p-4"
-      style="background: rgba(0, 0, 0, 0.45);"
-      @click.self="composerModalOpen = false"
-    >
-      <div
-        class="w-[540px] max-w-[94vw] rounded-xl border p-4 space-y-3 text-xs shadow-2xl"
-        style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
-      >
-        <div class="flex items-center justify-between border-b pb-2" style="border-color: var(--gk-divider);">
-          <span class="text-sm font-semibold">编辑重发 (Composer)</span>
-          <button type="button" class="px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer" @click="composerModalOpen = false">
-            关闭
-          </button>
-        </div>
-        <div v-if="composerSeed" class="p-2.5 rounded border space-y-1 font-mono-code" style="background: var(--gk-inset); border-color: var(--gk-border);">
-          <div>{{ composerSeed.method }} {{ composerSeed.url }}</div>
-          <div style="color: var(--gk-muted);">Headers: {{ composerSeed.headers.length }} · Body 长度: {{ composerSeed.body.length }}</div>
-        </div>
-      </div>
-    </div>
+    <ComposerModal
+      :open="composerModalOpen"
+      :seed="composerSeed"
+      @close="composerModalOpen = false"
+      @toast="handleComponentToast"
+    />
 
-    <div
-      v-if="certModalOpen"
-      class="fixed inset-0 z-40 flex items-center justify-center p-4"
-      style="background: rgba(0, 0, 0, 0.45);"
-      @click.self="certModalOpen = false"
-    >
-      <div
-        class="w-[520px] max-w-[94vw] rounded-xl border p-4 space-y-3 text-xs shadow-2xl"
-        style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
-      >
-        <div class="flex items-center justify-between border-b pb-2" style="border-color: var(--gk-divider);">
-          <span class="text-sm font-semibold">证书与代理设置 ({{ certModalInitialTab }})</span>
-          <button type="button" class="px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer" @click="certModalOpen = false">
-            关闭
-          </button>
-        </div>
-        <div class="space-y-1.5" style="color: var(--gk-muted);">
-          <div>Root CA 状态：{{ proxy.certStatus?.trusted ? '已信任' : proxy.certStatus?.exists ? '已生成但未安装信任' : '未生成' }}</div>
-          <div>监听端口：{{ proxy.config.port }} · 上游模式：{{ proxy.config.upstream.mode }}</div>
-          <div>HTTPS 黑名单 {{ proxy.config.httpsBlacklist.length }} 项 · 白名单 {{ proxy.config.httpsWhitelist.length }} 项</div>
-        </div>
-      </div>
-    </div>
+    <CertAndProxyModal
+      :open="certModalOpen"
+      :initial-tab="certModalInitialTab"
+      @close="certModalOpen = false"
+      @toast="handleComponentToast"
+    />
 
-    <div
-      v-if="mobileModalOpen"
-      class="fixed inset-0 z-40 flex items-center justify-center p-4"
-      style="background: rgba(0, 0, 0, 0.45);"
-      @click.self="mobileModalOpen = false"
-    >
-      <div
-        class="w-[460px] max-w-[94vw] rounded-xl border p-4 space-y-3 text-xs shadow-2xl"
-        style="background: var(--gk-right); border-color: var(--gk-border); color: var(--gk-text);"
-      >
-        <div class="flex items-center justify-between border-b pb-2" style="border-color: var(--gk-divider);">
-          <span class="text-sm font-semibold">手机扫码协同</span>
-          <button type="button" class="px-2 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer" @click="mobileModalOpen = false">
-            关闭
-          </button>
-        </div>
-        <div class="space-y-1.5" style="color: var(--gk-muted);">
-          <div>局域网接入开关：{{ proxy.config.allowLAN ? '已开启' : '未开启（当前仅监听 127.0.0.1）' }}</div>
-          <div>本机局域网地址：{{ proxy.lanAddresses.join(', ') || '正在探测或暂无局域网 IP' }}</div>
-        </div>
-      </div>
-    </div>
+    <MobileConnectModal
+      :open="mobileModalOpen"
+      @close="mobileModalOpen = false"
+      @toast="handleComponentToast"
+    />
   </section>
 </template>
