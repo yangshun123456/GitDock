@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -225,6 +226,13 @@ func TestManagerReplayCurlAndShutdown(t *testing.T) {
 	// 2. 代理处于停止状态时调用 SendCustomRequest(applyRules=false) 仍可直连测试服并写入 SessionStore
 	if mgr.GetStatus().Running {
 		t.Fatalf("expected manager to start in stopped state")
+	}
+
+	// Ensure direct upstream for Step 2 & 3 since mock driver holds a non-listening Clash 127.0.0.1:7890 for Step 4.
+	initCfg := mgr.GetConfig()
+	initCfg.Upstream = UpstreamConfig{Mode: UpstreamModeDirect}
+	if err := mgr.SaveConfig(initCfg); err != nil {
+		t.Fatalf("SaveConfig direct: %v", err)
 	}
 
 	// Add a Mock rule that should be IGNORED when ApplyRules=false.
@@ -900,6 +908,7 @@ func TestManagerToggleSystemProxyAndIgnoreTLSHost(t *testing.T) {
 	cfg.Port = pickFreePort(t)
 	cfg.SystemProxyOnStart = false
 	cfg.VerifyUpstreamTLS = true
+	cfg.Upstream = UpstreamConfig{Mode: UpstreamModeDirect}
 	if err := mgr.SaveConfig(cfg); err != nil {
 		t.Fatalf("SaveConfig: %v", err)
 	}
@@ -926,7 +935,12 @@ func TestManagerToggleSystemProxyAndIgnoreTLSHost(t *testing.T) {
 		t.Fatalf("expected TLS bypass success after AddIgnoreTLSHost, err=%v detail=%+v", err, okDetail)
 	}
 
-	// Start without SystemProxyOnStart, then toggle system proxy on and off dynamically.
+	// Switch back to auto upstream and start without SystemProxyOnStart, then toggle system proxy on and off dynamically.
+	cfg2 := mgr.GetConfig()
+	cfg2.Upstream = UpstreamConfig{Mode: UpstreamModeAuto}
+	if err := mgr.SaveConfig(cfg2); err != nil {
+		t.Fatalf("SaveConfig auto: %v", err)
+	}
 	st, err := mgr.Start()
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -1060,5 +1074,290 @@ func TestManagerBreakpointsAndReplayValidation(t *testing.T) {
 	wsSummary := mgr.store.Add(EntryDetail{Method: http.MethodGet, URL: "wss://example.com/ws", IsWebSocket: true})
 	if _, err := mgr.Replay(context.Background(), wsSummary.ID); err == nil {
 		t.Fatalf("expected error replaying WebSocket entry")
+	}
+}
+
+func TestManagerStopAndSaveConfigClearStaleUpstreamAndStoppedAuto(t *testing.T) {
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("direct-ok"))
+	}))
+	defer targetSrv.Close()
+
+	var proxyHits atomic.Int32
+	upstreamProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		resp, err := http.Get(r.URL.String())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		defer resp.Body.Close()
+		w.WriteHeader(resp.StatusCode)
+		_, _ = io.Copy(w, resp.Body)
+	}))
+	defer upstreamProxy.Close()
+	upProxyAddr := strings.TrimPrefix(upstreamProxy.URL, "http://")
+
+	pacSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `function FindProxyForURL(url, host) { return "PROXY %s"; }`, upProxyAddr)
+	}))
+	defer pacSrv.Close()
+
+	dir := t.TempDir()
+	driver := newThreadSafeSysProxyDriver(SystemProxySnapshot{
+		OS: "darwin",
+		Services: []ServiceProxyState{
+			{
+				Service:          "Wi-Fi",
+				Active:           true,
+				AutoProxyEnabled: true,
+				AutoProxyURL:     pacSrv.URL + "/proxy.pac",
+			},
+		},
+	})
+	mgr, err := newManagerWithDriver(dir, ManagerCallbacks{}, driver)
+	if err != nil {
+		t.Fatalf("newManagerWithDriver: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	// 1. Stopped-state SendCustomRequest with UpstreamModeAuto probes OS snapshot without mutating OS settings.
+	resAutoStopped, err := mgr.SendCustomRequest(context.Background(), ComposeRequest{
+		Method:     "GET",
+		URL:        targetSrv.URL + "/stopped-auto",
+		ApplyRules: false,
+	})
+	if err != nil || resAutoStopped.Status != http.StatusOK || resAutoStopped.ResBody != "direct-ok" {
+		t.Fatalf("stopped auto SendCustomRequest failed: err=%v detail=%+v", err, resAutoStopped)
+	}
+	if proxyHits.Load() != 1 {
+		t.Fatalf("expected stopped auto SendCustomRequest to route via detected PAC proxy once, hits=%d", proxyHits.Load())
+	}
+	applyCalls, _, _ := driver.stats()
+	if len(applyCalls) != 0 {
+		t.Fatalf("expected no OS proxy mutation during stopped SendCustomRequest, applyCalls=%v", applyCalls)
+	}
+
+	// 2. Stopped SaveConfig switching to UpstreamModeDirect clears stale PAC/upstream on Server.
+	cfg := mgr.GetConfig()
+	cfg.Upstream = UpstreamConfig{Mode: UpstreamModeDirect}
+	if err := mgr.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig direct while stopped: %v", err)
+	}
+	_, autoUp, pacEng, _ := mgr.server.snapshotConfig()
+	if autoUp.Kind != UpstreamModeDirect || pacEng != nil {
+		t.Fatalf("expected stopped SaveConfig to clear Server autoUpstream/pacEngine, got %+v pac=%v", autoUp, pacEng)
+	}
+
+	// 3. Start with UpstreamModeAuto + PAC -> Stop() must clear Server's PAC/autoUpstream!
+	cfg.Port = pickFreePort(t)
+	cfg.SystemProxyOnStart = true
+	cfg.Upstream = UpstreamConfig{Mode: UpstreamModeAuto}
+	if err := mgr.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig auto: %v", err)
+	}
+	st, err := mgr.Start()
+	if err != nil || st.UpstreamKind != "pac" {
+		t.Fatalf("Start PAC failed: err=%v st=%+v", err, st)
+	}
+	_, autoUpRun, pacEngRun, _ := mgr.server.snapshotConfig()
+	if autoUpRun.Kind != "pac" || pacEngRun == nil {
+		t.Fatalf("expected Server PAC engine active while running, got %+v pac=%v", autoUpRun, pacEngRun)
+	}
+
+	if _, err := mgr.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	_, autoUpStopped, pacEngStopped, _ := mgr.server.snapshotConfig()
+	if autoUpStopped.Kind != UpstreamModeDirect || pacEngStopped != nil {
+		t.Fatalf("expected Stop() to clear Server autoUpstream/pacEngine, got %+v pac=%v", autoUpStopped, pacEngStopped)
+	}
+
+	// Switch to direct while stopped and confirm subsequent SendCustomRequest does not hit stale PAC proxy.
+	cfg.Upstream = UpstreamConfig{Mode: UpstreamModeDirect}
+	if err := mgr.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig direct after stop: %v", err)
+	}
+	beforeHits := proxyHits.Load()
+	resDirect, err := mgr.SendCustomRequest(context.Background(), ComposeRequest{
+		Method: "GET",
+		URL:    targetSrv.URL + "/after-stop",
+	})
+	if err != nil || resDirect.ResBody != "direct-ok" {
+		t.Fatalf("direct request after stop failed: err=%v detail=%+v", err, resDirect)
+	}
+	if proxyHits.Load() != beforeHits {
+		t.Fatalf("expected direct request after Stop not to route through stale PAC proxy")
+	}
+}
+
+func TestManagerSaveConfigSmoothRestartFailureSyncsSysProxyState(t *testing.T) {
+	// Subcase A: sysProxy.Enable(newPort) fails during SaveConfig smooth restart -> rolls back & clears sysProxyEnabled/lastDetected.
+	dirA := t.TempDir()
+	driverA := newThreadSafeSysProxyDriver(SystemProxySnapshot{
+		OS: "darwin",
+		Services: []ServiceProxyState{
+			{Service: "Wi-Fi", Active: true, Web: ProxyEndpoint{Enabled: true, Server: "127.0.0.1", Port: 7890}},
+		},
+	})
+	mgrA, err := newManagerWithDriver(dirA, ManagerCallbacks{}, driverA)
+	if err != nil {
+		t.Fatalf("newManagerWithDriver A: %v", err)
+	}
+	defer mgrA.Shutdown()
+
+	cfgA := mgrA.GetConfig()
+	cfgA.Port = pickFreePort(t)
+	cfgA.SystemProxyOnStart = true
+	if err := mgrA.SaveConfig(cfgA); err != nil {
+		t.Fatalf("SaveConfig A: %v", err)
+	}
+	stA, err := mgrA.Start()
+	if err != nil || !stA.SystemProxyEnabled {
+		t.Fatalf("Start A: err=%v st=%+v", err, stA)
+	}
+
+	driverA.mu.Lock()
+	driverA.applyErr = errors.New("mock apply failed")
+	driverA.mu.Unlock()
+
+	cfgA.Port = pickFreePort(t)
+	if err := mgrA.SaveConfig(cfgA); err == nil {
+		t.Fatalf("expected SaveConfig smooth restart to return error when sysProxy.Enable fails")
+	}
+	if mgrA.sysProxy.HasBackup() {
+		t.Fatalf("expected rollback to delete backup on ApplyGitDockProxy failure")
+	}
+	stAfterA := mgrA.GetStatus()
+	if stAfterA.SystemProxyEnabled {
+		t.Fatalf("expected SystemProxyEnabled=false after Enable rollback, got %+v", stAfterA)
+	}
+	mgrA.mu.RLock()
+	lastDetA := mgrA.lastDetected
+	mgrA.mu.RUnlock()
+	if lastDetA != (DetectedUpstream{}) {
+		t.Fatalf("expected lastDetected cleared after rollback, got %+v", lastDetA)
+	}
+
+	// Subcase B: bindErr during SaveConfig smooth restart when sysProxy.Disable() fails -> keeps sysProxyEnabled=true while backup exists.
+	dirB := t.TempDir()
+	driverB := newThreadSafeSysProxyDriver(SystemProxySnapshot{OS: "darwin"})
+	mgrB, err := newManagerWithDriver(dirB, ManagerCallbacks{}, driverB)
+	if err != nil {
+		t.Fatalf("newManagerWithDriver B: %v", err)
+	}
+	defer func() {
+		driverB.mu.Lock()
+		driverB.restoreErr = nil
+		driverB.mu.Unlock()
+		mgrB.Shutdown()
+	}()
+
+	cfgB := mgrB.GetConfig()
+	cfgB.Port = pickFreePort(t)
+	cfgB.SystemProxyOnStart = true
+	if err := mgrB.SaveConfig(cfgB); err != nil {
+		t.Fatalf("SaveConfig B: %v", err)
+	}
+	stB, err := mgrB.Start()
+	if err != nil || !stB.SystemProxyEnabled {
+		t.Fatalf("Start B: err=%v st=%+v", err, stB)
+	}
+
+	// Occupy all 21 candidate ports [basePort..basePort+20] on 127.0.0.1.
+	var basePort int
+	var blockers []net.Listener
+	for candidate := 42000; candidate <= 50000; candidate += 50 {
+		var lns []net.Listener
+		ok := true
+		for off := 0; off <= 20; off++ {
+			ln, lErr := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", candidate+off))
+			if lErr != nil {
+				ok = false
+				for _, b := range lns {
+					_ = b.Close()
+				}
+				break
+			}
+			lns = append(lns, ln)
+		}
+		if ok {
+			basePort = candidate
+			blockers = lns
+			break
+		}
+	}
+	defer func() {
+		for _, ln := range blockers {
+			_ = ln.Close()
+		}
+	}()
+	if len(blockers) != 21 {
+		t.Fatalf("could not reserve 21 consecutive ports on localhost")
+	}
+
+	driverB.mu.Lock()
+	driverB.restoreErr = errors.New("mock restore fail")
+	driverB.mu.Unlock()
+
+	cfgB.Port = basePort
+	if err := mgrB.SaveConfig(cfgB); err == nil {
+		t.Fatalf("expected SaveConfig bindErr when all 21 ports are occupied")
+	}
+	stAfterB := mgrB.GetStatus()
+	if stAfterB.Running {
+		t.Fatalf("expected Running=false after bindErr")
+	}
+	if !stAfterB.SystemProxyEnabled {
+		t.Fatalf("expected SystemProxyEnabled=true when Disable failed and backup still exists, got %+v", stAfterB)
+	}
+}
+
+func TestMemResponseWriterCapsBufferedBytes(t *testing.T) {
+	w := newMemResponseWriter()
+	chunk := bytes.Repeat([]byte("A"), 64*1024)
+	totalWritten := 0
+	for i := 0; i < 48; i++ { // 3 MiB
+		n, err := w.Write(chunk)
+		if err != nil || n != len(chunk) {
+			t.Fatalf("Write %d failed: n=%d err=%v", i, n, err)
+		}
+		totalWritten += n
+	}
+	if totalWritten != 3*1024*1024 {
+		t.Fatalf("expected 3MiB reported written, got %d", totalWritten)
+	}
+	if w.body.Len() != maxMemResponseWriterBytes {
+		t.Fatalf("expected buffered body capped at %d bytes, got %d", maxMemResponseWriterBytes, w.body.Len())
+	}
+	if !w.truncated {
+		t.Fatalf("expected truncated=true")
+	}
+
+	// End-to-end SendCustomRequest(ApplyRules=true) with >2MB response streams safely without OOM.
+	bigSrv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/octet-stream")
+		for i := 0; i < 48; i++ {
+			_, _ = rw.Write(chunk)
+		}
+	}))
+	defer bigSrv.Close()
+
+	mgr, err := newManagerWithDriver(t.TempDir(), ManagerCallbacks{}, newThreadSafeSysProxyDriver(SystemProxySnapshot{OS: "darwin"}))
+	if err != nil {
+		t.Fatalf("newManagerWithDriver: %v", err)
+	}
+	defer mgr.Shutdown()
+
+	detail, err := mgr.SendCustomRequest(context.Background(), ComposeRequest{
+		Method:     "GET",
+		URL:        bigSrv.URL + "/3mb",
+		ApplyRules: true,
+	})
+	if err != nil {
+		t.Fatalf("SendCustomRequest(ApplyRules=true) 3MB failed: %v", err)
+	}
+	if !detail.ResBodyTruncated || detail.ResSize != 3*1024*1024 {
+		t.Fatalf("expected ResBodyTruncated=true and ResSize=3MB, got truncated=%v size=%d", detail.ResBodyTruncated, detail.ResSize)
 	}
 }

@@ -132,6 +132,8 @@ func newManagerWithDriver(dir string, callbacks ManagerCallbacks, driver sysProx
 		},
 	})
 
+	m.server.SetAutoUpstream(DetectedUpstream{Kind: UpstreamModeDirect}, nil)
+
 	kind, label := initialUpstreamLabel(cfg)
 	m.upstreamKind = kind
 	m.upstreamLabel = label
@@ -441,7 +443,8 @@ func (m *Manager) Stop() (ProxyStatus, error) {
 	cfg := m.cfg
 	m.mu.Unlock()
 
-	// Reset upstream label cleanly for idle state.
+	// Reset server and manager upstream state cleanly for idle state.
+	m.server.SetAutoUpstream(DetectedUpstream{Kind: UpstreamModeDirect}, nil)
 	kind, label := initialUpstreamLabel(cfg)
 	m.mu.Lock()
 	m.upstreamKind = kind
@@ -562,15 +565,28 @@ func (m *Manager) SaveConfig(cfg ProxyConfig) error {
 
 		newPort, listenAddr, bindErr := m.startServerWithFallback(runtimeCfg)
 		if bindErr != nil {
+			sysEnabled := false
+			errMsg := bindErr.Error()
 			if wasSysProxy {
-				_ = m.sysProxy.Disable()
+				if disErr := m.sysProxy.Disable(); disErr != nil {
+					sysEnabled = m.sysProxy.HasBackup()
+					errMsg = fmt.Sprintf("%s; 还原系统代理失败: %v", errMsg, disErr)
+				}
 			}
+			m.server.SetAutoUpstream(DetectedUpstream{Kind: UpstreamModeDirect}, nil)
+			kind, label := initialUpstreamLabel(runtimeCfg)
 			m.mu.Lock()
 			m.running = false
 			m.actualPort = 0
 			m.listenAddr = ""
-			m.sysProxyEnabled = false
-			m.lastError = bindErr.Error()
+			m.sysProxyEnabled = sysEnabled
+			if !sysEnabled {
+				m.lastDetected = DetectedUpstream{}
+			}
+			m.pacError = ""
+			m.upstreamKind = kind
+			m.upstreamLabel = label
+			m.lastError = errMsg
 			m.mu.Unlock()
 			st := m.GetStatus()
 			m.opMu.Unlock()
@@ -588,7 +604,12 @@ func (m *Manager) SaveConfig(cfg ProxyConfig) error {
 			// Reuse the existing original backup snapshot while updating the active OS port.
 			det, enErr := m.sysProxy.Enable(newPort)
 			if enErr != nil {
+				sysEnabled := m.sysProxy.HasBackup()
 				m.mu.Lock()
+				m.sysProxyEnabled = sysEnabled
+				if !sysEnabled {
+					m.lastDetected = DetectedUpstream{}
+				}
 				m.lastError = "系统代理端口更新失败: " + enErr.Error()
 				m.mu.Unlock()
 				m.applyUpstreamForConfig(runtimeCfg, newPort)
@@ -597,6 +618,9 @@ func (m *Manager) SaveConfig(cfg ProxyConfig) error {
 				m.emitStatusChanged(st)
 				return enErr
 			}
+			m.mu.Lock()
+			m.sysProxyEnabled = true
+			m.mu.Unlock()
 			m.applyUpstream(runtimeCfg, det, true)
 		} else {
 			m.applyUpstreamForConfig(runtimeCfg, newPort)
@@ -608,10 +632,13 @@ func (m *Manager) SaveConfig(cfg ProxyConfig) error {
 			m.applyUpstreamForConfig(runtimeCfg, curPort)
 		}
 	} else {
+		m.server.SetAutoUpstream(DetectedUpstream{Kind: UpstreamModeDirect}, nil)
 		kind, label := initialUpstreamLabel(runtimeCfg)
 		m.mu.Lock()
 		m.upstreamKind = kind
 		m.upstreamLabel = label
+		m.pacError = ""
+		m.lastDetected = DetectedUpstream{}
 		m.mu.Unlock()
 	}
 

@@ -236,6 +236,17 @@ func (c *SystemProxyController) RecoverIfNeeded() (recovered bool, detail string
 	return true, fmt.Sprintf("已自动修复上次异常退出残留的系统代理设置（原端口 %d）", snap.GitDockPort), nil
 }
 
+// HasBackup reports whether the atomic system proxy backup file currently exists.
+func (c *SystemProxyController) HasBackup() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.backupPath == "" {
+		return false
+	}
+	_, err := os.Stat(c.backupPath)
+	return err == nil
+}
+
 func (c *SystemProxyController) readBackupLocked() (SystemProxySnapshot, bool, error) {
 	data, err := os.ReadFile(c.backupPath)
 	if err != nil {

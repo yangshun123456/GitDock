@@ -184,10 +184,26 @@ func (m *Manager) SendCustomRequest(ctx context.Context, req ComposeRequest) (En
 	customHost := strings.TrimSpace(hdr.Get("Host"))
 	hdr.Del("Host")
 
+	m.syncStoppedUpstreamForRequest()
+
 	if req.ApplyRules {
 		return m.sendWithRules(ctx, method, parsedURL, scheme, customHost, hdr, bodyBytes)
 	}
 	return m.sendDirect(ctx, method, parsedURL, scheme, customHost, hdr, bodyBytes)
+}
+
+func (m *Manager) syncStoppedUpstreamForRequest() {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	if m.isRunning() {
+		return
+	}
+	cfg := m.getConfigCopy()
+	if cfg.Upstream.Mode == UpstreamModeAuto {
+		m.applyUpstreamForConfig(cfg, 0)
+		return
+	}
+	m.server.SetAutoUpstream(DetectedUpstream{Kind: UpstreamModeDirect}, nil)
 }
 
 func (m *Manager) sendWithRules(
@@ -384,10 +400,13 @@ func (m *Manager) Replay(ctx context.Context, id string) (EntryDetail, error) {
 	})
 }
 
+const maxMemResponseWriterBytes = 8192
+
 type memResponseWriter struct {
 	header     http.Header
 	body       bytes.Buffer
 	statusCode int
+	truncated  bool
 }
 
 func newMemResponseWriter() *memResponseWriter {
@@ -406,7 +425,21 @@ func (w *memResponseWriter) WriteHeader(statusCode int) {
 }
 
 func (w *memResponseWriter) Write(p []byte) (int, error) {
-	return w.body.Write(p)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	remain := maxMemResponseWriterBytes - w.body.Len()
+	if remain > 0 {
+		toWrite := p
+		if len(toWrite) > remain {
+			toWrite = toWrite[:remain]
+			w.truncated = true
+		}
+		_, _ = w.body.Write(toWrite)
+	} else {
+		w.truncated = true
+	}
+	return len(p), nil
 }
 
 func (w *memResponseWriter) Flush() {}
