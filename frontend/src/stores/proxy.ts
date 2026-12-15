@@ -146,7 +146,9 @@ export const useProxyStore = defineStore('proxy', () => {
 
   let unsubs: Array<() => void> = []
   let initPromise: Promise<void> | null = null
+  let startingPromise: Promise<void> | null = null
   let stoppingPromise: Promise<void> | null = null
+  let stopRequestedDuringStart = false
   let detailReqSeq = 0
 
   const domainTree = computed<ProxyDomainNode[]>(() => {
@@ -338,15 +340,24 @@ export const useProxyStore = defineStore('proxy', () => {
   }
 
   async function start(): Promise<void> {
-    busy.value = true
-    errorMessage.value = ''
-    try {
-      status.value = await api.proxyStart()
-    } catch (err) {
-      errorMessage.value = formatErr(err)
-    } finally {
-      busy.value = false
-    }
+    if (startingPromise) return startingPromise
+    stopRequestedDuringStart = false
+    startingPromise = (async () => {
+      busy.value = true
+      errorMessage.value = ''
+      try {
+        status.value = await api.proxyStart()
+      } catch (err) {
+        errorMessage.value = formatErr(err)
+      } finally {
+        busy.value = false
+        startingPromise = null
+      }
+      if (stopRequestedDuringStart && status.value.running) {
+        await stop()
+      }
+    })()
+    return startingPromise
   }
 
   async function stop(): Promise<void> {
@@ -370,7 +381,15 @@ export const useProxyStore = defineStore('proxy', () => {
    * Automatically stops active capture when leaving the packet capture view while preserving captured entries.
    */
   async function handlePageVisibilityChange(visible: boolean): Promise<void> {
-    if (!visible && status.value.running) {
+    if (visible) {
+      stopRequestedDuringStart = false
+      return
+    }
+    stopRequestedDuringStart = true
+    if (startingPromise) {
+      await startingPromise
+    }
+    if (stopRequestedDuringStart && status.value.running) {
       await stop()
     }
   }
@@ -477,6 +496,8 @@ export const useProxyStore = defineStore('proxy', () => {
     errorMessage.value = ''
     try {
       await api.proxyClearEntries()
+      detailReqSeq += 1
+      detailLoading.value = false
       entries.value = []
       selectedId.value = ''
       selectedDetail.value = null

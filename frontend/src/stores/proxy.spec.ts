@@ -399,6 +399,68 @@ describe('useProxyStore', () => {
     expect(store.entries.map((e) => e.id)).toEqual(['e-1', 'e-2'])
   })
 
+  it('auto-stops capture when handlePageVisibilityChange(false) is called while start() is pending and preserves entries', async () => {
+    const store = useProxyStore()
+    await store.init()
+
+    listeners.entriesBatch?.([makeEntry('e-1'), makeEntry('e-2')])
+    expect(store.entries.map((e) => e.id)).toEqual(['e-1', 'e-2'])
+
+    let resolveStart!: (st: ProxyStatus) => void
+    vi.mocked(api.proxyStart).mockImplementationOnce(
+      () =>
+        new Promise<ProxyStatus>((resolve) => {
+          resolveStart = resolve
+        })
+    )
+
+    const startPromise = store.start()
+    expect(store.status.running).toBe(false)
+
+    // Leave page while proxyStart() is still pending
+    const leavePromise = store.handlePageVisibilityChange(false)
+    expect(api.proxyStop).not.toHaveBeenCalled()
+
+    // Now proxyStart() resolves with running: true
+    resolveStart(makeStatus({ running: true, systemProxyEnabled: true }))
+    await Promise.all([startPromise, leavePromise])
+
+    expect(api.proxyStop).toHaveBeenCalledTimes(1)
+    expect(store.status.running).toBe(false)
+    expect(store.entries.map((e) => e.id)).toEqual(['e-1', 'e-2'])
+  })
+
+  it('ignores stale in-flight selectEntry result after clear()', async () => {
+    vi.mocked(api.proxyClearEntries).mockResolvedValue(undefined)
+    const store = useProxyStore()
+    await store.init()
+
+    listeners.entriesBatch?.([makeEntry('e-1')])
+
+    let resolveDetail!: (detail: ProxyEntryDetail) => void
+    vi.mocked(api.proxyGetEntryDetail).mockImplementationOnce(
+      () =>
+        new Promise<ProxyEntryDetail>((resolve) => {
+          resolveDetail = resolve
+        })
+    )
+
+    const selectPromise = store.selectEntry('e-1')
+    expect(store.detailLoading).toBe(true)
+
+    await store.clear()
+    expect(store.entries).toEqual([])
+    expect(store.selectedId).toBe('')
+    expect(store.selectedDetail).toBeNull()
+    expect(store.detailLoading).toBe(false)
+
+    resolveDetail(makeDetail('e-1'))
+    await selectPromise
+
+    expect(store.selectedDetail).toBeNull()
+    expect(store.detailLoading).toBe(false)
+  })
+
   it('appends live WS frames for selected entry and manages recoveredNotice idempotently', async () => {
     vi.mocked(api.proxyConsumeRecoveredNotice).mockResolvedValue('已自动恢复系统代理')
     const store = useProxyStore()
