@@ -8,6 +8,7 @@ import {terminal} from '../models';
 import {fs} from '../models';
 import {main} from '../models';
 import {netprobe} from '../models';
+import {proxy} from '../models';
 
 export function AIExecutePlannedCommand(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 
@@ -93,6 +94,8 @@ export function GetRepoSnapshot(arg1:string,arg2:git.GraphFilter):Promise<git.Re
 
 export function GetStashFiles(arg1:string,arg2:string):Promise<Array<git.ChangedFile>>;
 
+export function GetSystemClipboardChangeCount():Promise<string>;
+
 export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;
@@ -126,6 +129,62 @@ export function PreviewPush(arg1:string,arg2:string):Promise<git.PushPreview>;
 export function ProbeNetworkBatch(arg1:Array<string>,arg2:number):Promise<Array<netprobe.ProbeResult>>;
 
 export function ProbeNetworkTarget(arg1:string,arg2:number):Promise<netprobe.ProbeResult>;
+
+export function ProxyAddHttpsRule(arg1:string,arg2:string):Promise<void>;
+
+export function ProxyAddIgnoreTLSHost(arg1:string):Promise<void>;
+
+export function ProxyClearEntries():Promise<void>;
+
+export function ProxyConsumeRecoveredNotice():Promise<string>;
+
+export function ProxyCopyCurl(arg1:string):Promise<string>;
+
+export function ProxyExportCert():Promise<string>;
+
+export function ProxyExportHAR(arg1:Array<string>):Promise<string>;
+
+export function ProxyGetCertStatus():Promise<proxy.CertStatus>;
+
+export function ProxyGetConfig():Promise<proxy.ProxyConfig>;
+
+export function ProxyGetEntryDetail(arg1:string):Promise<proxy.EntryDetail>;
+
+export function ProxyGetLanAddresses():Promise<Array<string>>;
+
+export function ProxyGetPendingBreakpoints():Promise<Array<proxy.BreakpointItem>>;
+
+export function ProxyGetStatus():Promise<proxy.ProxyStatus>;
+
+export function ProxyImportHAR():Promise<Array<proxy.EntrySummary>>;
+
+export function ProxyInstallCert():Promise<void>;
+
+export function ProxyListEntries():Promise<Array<proxy.EntrySummary>>;
+
+export function ProxyPickLocalDir():Promise<string>;
+
+export function ProxyPickLocalFile():Promise<string>;
+
+export function ProxyRegenerateCert():Promise<proxy.CertStatus>;
+
+export function ProxyReplay(arg1:string):Promise<proxy.EntryDetail>;
+
+export function ProxyResolveBreakpoint(arg1:proxy.BreakpointDecision):Promise<void>;
+
+export function ProxySaveConfig(arg1:proxy.ProxyConfig):Promise<void>;
+
+export function ProxySaveRuleGroups(arg1:Array<proxy.RuleGroup>):Promise<void>;
+
+export function ProxySendRequest(arg1:proxy.ComposeRequest):Promise<proxy.EntryDetail>;
+
+export function ProxyStart():Promise<proxy.ProxyStatus>;
+
+export function ProxyStop():Promise<proxy.ProxyStatus>;
+
+export function ProxyToggleSystemProxy(arg1:boolean):Promise<proxy.ProxyStatus>;
+
+export function ProxyUpdateThrottle(arg1:proxy.ThrottleConfig):Promise<void>;
 
 export function Pull(arg1:string,arg2:string):Promise<git.OpResult>;
 

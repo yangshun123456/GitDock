@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"gitdock/internal/git"
 	"gitdock/internal/ipc"
 	"gitdock/internal/netprobe"
+	"gitdock/internal/proxy"
 	"gitdock/internal/state"
 	"gitdock/internal/terminal"
 
@@ -32,12 +34,15 @@ type EnvInfo struct {
 
 // App exposes Go backend operations to the Wails frontend.
 type App struct {
-	ctx         context.Context
-	store       *state.Store
-	termMgr     *terminal.Manager
-	ipcSrv      *ipc.Server
-	pendingMu   sync.Mutex
-	pendingOpen *ipc.OpenFileRequest
+	ctx                context.Context
+	store              *state.Store
+	termMgr            *terminal.Manager
+	ipcSrv             *ipc.Server
+	proxyMgr           *proxy.Manager
+	proxyRecoveredMu   sync.Mutex
+	proxyRecoveredNote string
+	pendingMu          sync.Mutex
+	pendingOpen        *ipc.OpenFileRequest
 }
 
 // NewApp constructs the root Wails application controller.
@@ -66,6 +71,52 @@ func NewApp() *App {
 			wailsruntime.EventsEmit(a.ctx, "git:command-log", entry)
 		}
 	})
+	proxyDir, pErr := proxy.DefaultProxyDir()
+	if pErr != nil {
+		proxyDir = "gitdock-proxy"
+	}
+	if pm, pmErr := proxy.NewManager(proxyDir, proxy.ManagerCallbacks{
+		OnEntriesBatch: func(entries []proxy.EntrySummary) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:entries-batch", entries)
+			}
+		},
+		OnStatusChanged: func(status proxy.ProxyStatus) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:status-changed", status)
+			}
+		},
+		OnBreakpointHit: func(item proxy.BreakpointItem) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:breakpoint-hit", item)
+			}
+		},
+		OnBreakpointResolved: func(id string) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:breakpoint-resolved", id)
+			}
+		},
+		OnWSFrame: func(entryID string, frame proxy.WSFrame) {
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:ws-frame", map[string]any{
+					"entryId": entryID,
+					"frame":   frame,
+				})
+			}
+		},
+		OnSysProxyRecovered: func(message string) {
+			a.proxyRecoveredMu.Lock()
+			a.proxyRecoveredNote = message
+			a.proxyRecoveredMu.Unlock()
+			if a.ctx != nil {
+				wailsruntime.EventsEmit(a.ctx, "proxy:sysproxy-recovered", message)
+			}
+		},
+	}); pmErr == nil {
+		a.proxyMgr = pm
+	} else {
+		println("Proxy init error:", pmErr.Error())
+	}
 	return a
 }
 
@@ -133,12 +184,18 @@ func (a *App) handleExternalOpenFile(req ipc.OpenFileRequest) {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if a.proxyMgr != nil {
+		a.proxyMgr.StartupRecover()
+	}
 	if srv, err := ipc.StartServer(a.handleExternalOpenFile); err == nil {
 		a.ipcSrv = srv
 	}
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.proxyMgr != nil {
+		a.proxyMgr.Shutdown()
+	}
 	if a.ipcSrv != nil {
 		a.ipcSrv.Close()
 		a.ipcSrv = nil
@@ -485,6 +542,10 @@ func (a *App) PasteSystemFilesToDir(repoPath, destDirRelPath string) ([]string, 
 	return fs.PasteSystemFilesToDir(repoPath, destDirRelPath)
 }
 
+func (a *App) GetSystemClipboardChangeCount() string {
+	return fs.GetSystemClipboardChangeCount()
+}
+
 func (a *App) PickFilesToImport(repoPath, destDirRelPath string) ([]string, error) {
 	paths, err := wailsruntime.OpenMultipleFilesDialog(a.ctx, wailsruntime.OpenDialogOptions{
 		Title: "选择要复制到当前目录的文件",
@@ -626,4 +687,274 @@ func (a *App) AIPlanGitAction(cfg state.AIConfig, repoPath, userPrompt string) (
 
 func (a *App) AIExecutePlannedCommand(repoPath string, args []string) git.OpResult {
 	return ai.ExecutePlannedGitCommand(a.ctx, repoPath, args)
+}
+
+// =========================================================================
+// HTTP / HTTPS Packet Capture & Debugging Proxy
+// =========================================================================
+
+func (a *App) ensureProxyMgr() (*proxy.Manager, error) {
+	if a.proxyMgr == nil {
+		return nil, errors.New("抓包代理模块初始化失败")
+	}
+	return a.proxyMgr, nil
+}
+
+// ProxyConsumeRecoveredNotice returns and clears any startup system-proxy recovery message.
+func (a *App) ProxyConsumeRecoveredNotice() string {
+	a.proxyRecoveredMu.Lock()
+	defer a.proxyRecoveredMu.Unlock()
+	msg := a.proxyRecoveredNote
+	a.proxyRecoveredNote = ""
+	return msg
+}
+
+func (a *App) ProxyGetStatus() proxy.ProxyStatus {
+	if a.proxyMgr == nil {
+		return proxy.ProxyStatus{LastError: "抓包代理模块初始化失败"}
+	}
+	return a.proxyMgr.GetStatus()
+}
+
+func (a *App) ProxyStart() (proxy.ProxyStatus, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.ProxyStatus{}, err
+	}
+	return mgr.Start()
+}
+
+func (a *App) ProxyStop() (proxy.ProxyStatus, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.ProxyStatus{}, err
+	}
+	return mgr.Stop()
+}
+
+func (a *App) ProxyGetConfig() proxy.ProxyConfig {
+	if a.proxyMgr == nil {
+		return proxy.DefaultConfig()
+	}
+	return a.proxyMgr.GetConfig()
+}
+
+func (a *App) ProxySaveConfig(cfg proxy.ProxyConfig) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.SaveConfig(cfg)
+}
+
+func (a *App) ProxyToggleSystemProxy(enable bool) (proxy.ProxyStatus, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.ProxyStatus{}, err
+	}
+	return mgr.ToggleSystemProxy(enable)
+}
+
+func (a *App) ProxyGetCertStatus() proxy.CertStatus {
+	if a.proxyMgr == nil {
+		return proxy.CertStatus{StatusMessage: "抓包代理模块初始化失败"}
+	}
+	return a.proxyMgr.GetCertStatus()
+}
+
+func (a *App) ProxyInstallCert() error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.InstallCert()
+}
+
+func (a *App) ProxyExportCert() (string, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return "", err
+	}
+	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "导出根证书",
+		DefaultFilename: "GitDock-Proxy-Root-CA.crt",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "证书文件 (*.crt, *.pem)", Pattern: "*.crt;*.pem"},
+		},
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	if err := mgr.ExportCert(target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (a *App) ProxyRegenerateCert() (proxy.CertStatus, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.CertStatus{}, err
+	}
+	return mgr.RegenerateCert()
+}
+
+func (a *App) ProxyGetLanAddresses() []string {
+	if a.proxyMgr == nil {
+		return []string{}
+	}
+	return a.proxyMgr.GetLanAddresses()
+}
+
+func (a *App) ProxyListEntries() []proxy.EntrySummary {
+	if a.proxyMgr == nil {
+		return []proxy.EntrySummary{}
+	}
+	return a.proxyMgr.ListEntries()
+}
+
+func (a *App) ProxyGetEntryDetail(id string) (proxy.EntryDetail, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.EntryDetail{}, err
+	}
+	return mgr.GetEntryDetail(id)
+}
+
+func (a *App) ProxyClearEntries() {
+	if a.proxyMgr != nil {
+		a.proxyMgr.ClearEntries()
+	}
+}
+
+func (a *App) ProxyExportHAR(ids []string) (string, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return "", err
+	}
+	target, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
+		Title:           "导出 HAR 记录",
+		DefaultFilename: "gitdock-capture.har",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "HAR 文件 (*.har)", Pattern: "*.har"},
+		},
+	})
+	if err != nil || target == "" {
+		return "", err
+	}
+	data, err := mgr.ExportHAR(ids)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(target, data, 0o644); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func (a *App) ProxyImportHAR() ([]proxy.EntrySummary, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return nil, err
+	}
+	target, err := wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "导入 HAR 文件",
+		Filters: []wailsruntime.FileFilter{
+			{DisplayName: "HAR 文件 (*.har)", Pattern: "*.har"},
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if target == "" {
+		return []proxy.EntrySummary{}, nil
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		return nil, err
+	}
+	return mgr.ImportHAR(data)
+}
+
+func (a *App) ProxyReplay(id string) (proxy.EntryDetail, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.EntryDetail{}, err
+	}
+	return mgr.Replay(a.ctx, id)
+}
+
+func (a *App) ProxySendRequest(req proxy.ComposeRequest) (proxy.EntryDetail, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return proxy.EntryDetail{}, err
+	}
+	return mgr.SendCustomRequest(a.ctx, req)
+}
+
+func (a *App) ProxyCopyCurl(id string) (string, error) {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return "", err
+	}
+	return mgr.CopyCurl(id)
+}
+
+func (a *App) ProxyGetPendingBreakpoints() []proxy.BreakpointItem {
+	if a.proxyMgr == nil {
+		return []proxy.BreakpointItem{}
+	}
+	return a.proxyMgr.GetPendingBreakpoints()
+}
+
+func (a *App) ProxyResolveBreakpoint(dec proxy.BreakpointDecision) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.ResolveBreakpoint(dec)
+}
+
+func (a *App) ProxySaveRuleGroups(groups []proxy.RuleGroup) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.SaveRuleGroups(groups)
+}
+
+func (a *App) ProxyUpdateThrottle(cfg proxy.ThrottleConfig) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.UpdateThrottle(cfg)
+}
+
+func (a *App) ProxyAddHttpsRule(host, listType string) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.AddHttpsRule(host, listType)
+}
+
+func (a *App) ProxyAddIgnoreTLSHost(host string) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.AddIgnoreTLSHost(host)
+}
+
+func (a *App) ProxyPickLocalFile() (string, error) {
+	return wailsruntime.OpenFileDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择本地映射文件",
+	})
+}
+
+func (a *App) ProxyPickLocalDir() (string, error) {
+	return wailsruntime.OpenDirectoryDialog(a.ctx, wailsruntime.OpenDialogOptions{
+		Title: "选择本地映射目录",
+	})
 }

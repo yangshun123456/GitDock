@@ -561,6 +561,9 @@ export const importExternalPaths = (repoPath: string, destDirRelPath: string, ab
 export const pasteSystemFilesToDir = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
   AppBindings.PasteSystemFilesToDir(repoPath, destDirRelPath)
 
+export const getSystemClipboardChangeCount = (): Promise<string> =>
+  AppBindings.GetSystemClipboardChangeCount()
+
 export const pickFilesToImport = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
   AppBindings.PickFilesToImport(repoPath, destDirRelPath)
 
@@ -781,3 +784,391 @@ export const aiPlanGitAction = (cfg: AIConfig, repoPath: string, userPrompt: str
 
 export const aiExecutePlannedCommand = (repoPath: string, args: string[]): Promise<OpResult> =>
   AppBindings.AIExecutePlannedCommand(repoPath, args)
+
+// =========================================================================
+// HTTP / HTTPS Packet Capture & Debugging Proxy
+// =========================================================================
+
+export type ProxyUpstreamMode = 'auto' | 'direct' | 'http' | 'socks5'
+export type ProxyThrottlePreset = 'none' | 'wifi' | '4g' | '3g' | 'custom'
+export type ProxyRuleType =
+  | 'map_remote'
+  | 'map_local'
+  | 'mock'
+  | 'rewrite_request'
+  | 'rewrite_response'
+  | 'breakpoint_request'
+  | 'breakpoint_response'
+export type ProxyMatchType = 'wildcard' | 'regex' | 'contains'
+
+export interface ProxyKeyValue {
+  key: string
+  value: string
+}
+
+export interface ProxyUpstreamConfig {
+  mode: ProxyUpstreamMode | string
+  address: string
+  username?: string
+  password?: string
+}
+
+export interface ProxyThrottleConfig {
+  enabled: boolean
+  preset: ProxyThrottlePreset | string
+  downlinkKbps: number
+  uplinkKbps: number
+  latencyMs: number
+  jitterMs: number
+  matchDomains: string[]
+}
+
+export interface ProxyHeaderMod {
+  op: 'set' | 'add' | 'remove' | string
+  key: string
+  value: string
+}
+
+export interface ProxyBodyMod {
+  mode: 'none' | 'replace_all' | 'regex_replace' | 'string_replace' | string
+  find: string
+  replace: string
+  content: string
+}
+
+export interface ProxyRule {
+  id: string
+  name: string
+  enabled: boolean
+  type: ProxyRuleType | string
+  methods: string[]
+  matchType: ProxyMatchType | string
+  pattern: string
+  targetUrl?: string
+  preservePath?: boolean
+  localPath?: string
+  isDir?: boolean
+  mockStatus?: number
+  mockHeaders?: ProxyKeyValue[]
+  mockBody?: string
+  rewriteStatus?: number
+  headerMods?: ProxyHeaderMod[]
+  queryMods?: ProxyHeaderMod[]
+  bodyMod?: ProxyBodyMod
+}
+
+export interface ProxyRuleGroup {
+  id: string
+  name: string
+  enabled: boolean
+  rules: ProxyRule[]
+}
+
+export interface ProxyConfig {
+  port: number
+  allowLAN: boolean
+  systemProxyOnStart: boolean
+  httpsDecryptEnabled: boolean
+  httpsDecryptMode: 'all_except_blacklist' | 'whitelist_only' | string
+  httpsBlacklist: string[]
+  httpsWhitelist: string[]
+  verifyUpstreamTLS: boolean
+  ignoreUpstreamTLSHosts: string[]
+  upstream: ProxyUpstreamConfig
+  throttle: ProxyThrottleConfig
+  breakpointsEnabled: boolean
+  breakpointTimeoutSec: number
+  maxEntries: number
+  maxBodyBytes: number
+  ruleGroups: ProxyRuleGroup[]
+}
+
+export interface ProxySkippedRuleInfo {
+  ruleName: string
+  stage: string
+  reason: string
+}
+
+export interface ProxyWSFrame {
+  id: string
+  seq: number
+  direction: 'send' | 'recv' | string
+  opcode: number
+  type: 'text' | 'binary' | 'close' | 'ping' | 'pong' | string
+  payload: string
+  payloadBase64?: string
+  size: number
+  truncated: boolean
+  timestampMs: number
+}
+
+export interface ProxyEntryTiming {
+  dnsMs: number
+  connectMs: number
+  tlsMs: number
+  ttfbMs: number
+  downloadMs: number
+  totalMs: number
+}
+
+export interface ProxyEntrySummary {
+  id: string
+  seq: number
+  method: string
+  scheme: string
+  host: string
+  path: string
+  url: string
+  status: number
+  statusText?: string
+  contentType: string
+  reqSize: number
+  resSize: number
+  durationMs: number
+  startedAt: number
+  protocol: string
+  isTunnel: boolean
+  isWebSocket: boolean
+  matchedRules: string[]
+  hasError: boolean
+  imported: boolean
+  clientAddr?: string
+  sslPinningSuspected?: boolean
+  upstreamTLSError?: boolean
+}
+
+export interface ProxyEntryDetail {
+  id: string
+  seq: number
+  method: string
+  scheme: string
+  host: string
+  path: string
+  url: string
+  mappedUrl?: string
+  status: number
+  statusText?: string
+  contentType: string
+  reqSize: number
+  resSize: number
+  durationMs: number
+  startedAt: number
+  protocol: string
+  isTunnel: boolean
+  isWebSocket: boolean
+  matchedRules: string[]
+  hasError: boolean
+  errorMessage?: string
+  imported: boolean
+  clientAddr?: string
+  sslPinningSuspected?: boolean
+  upstreamTLSError?: boolean
+  queryParams: ProxyKeyValue[]
+  reqHeaders: ProxyKeyValue[]
+  reqCookies: ProxyKeyValue[]
+  reqBody: string
+  reqBodyBase64?: string
+  reqBodyIsBinary: boolean
+  reqBodyTruncated: boolean
+  reqContentEncoding?: string
+  resHeaders: ProxyKeyValue[]
+  resCookies: ProxyKeyValue[]
+  resBody: string
+  resBodyBase64?: string
+  resBodyIsBinary: boolean
+  resBodyTruncated: boolean
+  bodyTruncated: boolean
+  resContentEncoding?: string
+  resRawSize: number
+  skippedRules: ProxySkippedRuleInfo[]
+  wsFrames: ProxyWSFrame[]
+  timing: ProxyEntryTiming
+  remoteAddr?: string
+  upstreamUsed?: string
+}
+
+export interface ProxyBreakpointItem {
+  id: string
+  entryId: string
+  stage: 'request' | 'response' | string
+  ruleName: string
+  method: string
+  url: string
+  status?: number
+  headers: ProxyKeyValue[]
+  body: string
+  bodyBase64?: string
+  isBinary: boolean
+  timeoutSec: number
+  expiresAt: number
+  createdAt: number
+}
+
+export interface ProxyBreakpointDecision {
+  id: string
+  action: 'continue' | 'abort' | string
+  method?: string
+  url?: string
+  status?: number
+  headers?: ProxyKeyValue[]
+  body?: string
+  bodyBase64?: string
+  bodyModified?: boolean
+  abortStatus?: number
+  abortBody?: string
+}
+
+export interface ProxyStatus {
+  running: boolean
+  port: number
+  listenAddr: string
+  allowLAN: boolean
+  systemProxyEnabled: boolean
+  upstreamKind: string
+  upstreamLabel: string
+  pacError?: string
+  pendingBreakpoints: number
+  totalCaptured: number
+  lastError?: string
+}
+
+export interface ProxyCertStatus {
+  exists: boolean
+  trusted: boolean
+  certPath: string
+  fingerprintSha256: string
+  commonName: string
+  notAfter: number
+  platform: string
+  statusMessage?: string
+}
+
+export interface ProxyComposeRequest {
+  method: string
+  url: string
+  headers: ProxyKeyValue[]
+  body: string
+  bodyBase64?: string
+  applyRules: boolean
+}
+
+export interface ProxyWSFrameEvent {
+  entryId: string
+  frame: ProxyWSFrame
+}
+
+export const proxyConsumeRecoveredNotice = (): Promise<string> =>
+  AppBindings.ProxyConsumeRecoveredNotice()
+
+export const proxyGetStatus = (): Promise<ProxyStatus> =>
+  AppBindings.ProxyGetStatus()
+
+export const proxyStart = (): Promise<ProxyStatus> =>
+  AppBindings.ProxyStart()
+
+export const proxyStop = (): Promise<ProxyStatus> =>
+  AppBindings.ProxyStop()
+
+export const proxyGetConfig = (): Promise<ProxyConfig> =>
+  AppBindings.ProxyGetConfig()
+
+export const proxySaveConfig = (cfg: ProxyConfig): Promise<void> =>
+  AppBindings.ProxySaveConfig(cfg as any)
+
+export const proxyToggleSystemProxy = (enable: boolean): Promise<ProxyStatus> =>
+  AppBindings.ProxyToggleSystemProxy(enable)
+
+export const proxyGetCertStatus = (): Promise<ProxyCertStatus> =>
+  AppBindings.ProxyGetCertStatus()
+
+export const proxyInstallCert = (): Promise<void> =>
+  AppBindings.ProxyInstallCert()
+
+export const proxyExportCert = (): Promise<string> =>
+  AppBindings.ProxyExportCert()
+
+export const proxyRegenerateCert = (): Promise<ProxyCertStatus> =>
+  AppBindings.ProxyRegenerateCert()
+
+export const proxyGetLanAddresses = (): Promise<string[]> =>
+  AppBindings.ProxyGetLanAddresses()
+
+export const proxyListEntries = (): Promise<ProxyEntrySummary[]> =>
+  AppBindings.ProxyListEntries()
+
+export const proxyGetEntryDetail = (id: string): Promise<ProxyEntryDetail> =>
+  AppBindings.ProxyGetEntryDetail(id)
+
+export const proxyClearEntries = (): Promise<void> =>
+  AppBindings.ProxyClearEntries()
+
+export const proxyExportHAR = (ids: string[] = []): Promise<string> =>
+  AppBindings.ProxyExportHAR(ids)
+
+export const proxyImportHAR = (): Promise<ProxyEntrySummary[]> =>
+  AppBindings.ProxyImportHAR()
+
+export const proxyReplay = (id: string): Promise<ProxyEntryDetail> =>
+  AppBindings.ProxyReplay(id)
+
+export const proxySendRequest = (req: ProxyComposeRequest): Promise<ProxyEntryDetail> =>
+  AppBindings.ProxySendRequest(req as any)
+
+export const proxyCopyCurl = (id: string): Promise<string> =>
+  AppBindings.ProxyCopyCurl(id)
+
+export const proxyGetPendingBreakpoints = (): Promise<ProxyBreakpointItem[]> =>
+  AppBindings.ProxyGetPendingBreakpoints()
+
+export const proxyResolveBreakpoint = (dec: ProxyBreakpointDecision): Promise<void> =>
+  AppBindings.ProxyResolveBreakpoint(dec as any)
+
+export const proxySaveRuleGroups = (groups: ProxyRuleGroup[]): Promise<void> =>
+  AppBindings.ProxySaveRuleGroups(groups as any)
+
+export const proxyUpdateThrottle = (cfg: ProxyThrottleConfig): Promise<void> =>
+  AppBindings.ProxyUpdateThrottle(cfg as any)
+
+export const proxyAddHttpsRule = (host: string, listType: 'blacklist' | 'whitelist'): Promise<void> =>
+  AppBindings.ProxyAddHttpsRule(host, listType)
+
+export const proxyAddIgnoreTLSHost = (host: string): Promise<void> =>
+  AppBindings.ProxyAddIgnoreTLSHost(host)
+
+export const proxyPickLocalFile = (): Promise<string> =>
+  AppBindings.ProxyPickLocalFile()
+
+export const proxyPickLocalDir = (): Promise<string> =>
+  AppBindings.ProxyPickLocalDir()
+
+function safeEventsOn<T>(eventName: string, handler: (payload: T) => void): () => void {
+  try {
+    return EventsOn(eventName, handler)
+  } catch {
+    return () => {}
+  }
+}
+
+export function onProxyEntriesBatch(handler: (entries: ProxyEntrySummary[]) => void): () => void {
+  return safeEventsOn<ProxyEntrySummary[]>('proxy:entries-batch', handler)
+}
+
+export function onProxyStatusChanged(handler: (status: ProxyStatus) => void): () => void {
+  return safeEventsOn<ProxyStatus>('proxy:status-changed', handler)
+}
+
+export function onProxyBreakpointHit(handler: (item: ProxyBreakpointItem) => void): () => void {
+  return safeEventsOn<ProxyBreakpointItem>('proxy:breakpoint-hit', handler)
+}
+
+export function onProxyBreakpointResolved(handler: (id: string) => void): () => void {
+  return safeEventsOn<string>('proxy:breakpoint-resolved', handler)
+}
+
+export function onProxyWSFrame(handler: (ev: ProxyWSFrameEvent) => void): () => void {
+  return safeEventsOn<ProxyWSFrameEvent>('proxy:ws-frame', handler)
+}
+
+export function onProxySysProxyRecovered(handler: (message: string) => void): () => void {
+  return safeEventsOn<string>('proxy:sysproxy-recovered', handler)
+}

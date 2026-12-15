@@ -1129,6 +1129,718 @@ export namespace netprobe {
 
 }
 
+export namespace proxy {
+	
+	export class BodyMod {
+	    mode: string;
+	    find: string;
+	    replace: string;
+	    content: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BodyMod(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.find = source["find"];
+	        this.replace = source["replace"];
+	        this.content = source["content"];
+	    }
+	}
+	export class KeyValue {
+	    key: string;
+	    value: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new KeyValue(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.key = source["key"];
+	        this.value = source["value"];
+	    }
+	}
+	export class BreakpointDecision {
+	    id: string;
+	    action: string;
+	    method?: string;
+	    url?: string;
+	    status?: number;
+	    headers?: KeyValue[];
+	    body?: string;
+	    bodyBase64?: string;
+	    bodyModified?: boolean;
+	    abortStatus?: number;
+	    abortBody?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new BreakpointDecision(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.action = source["action"];
+	        this.method = source["method"];
+	        this.url = source["url"];
+	        this.status = source["status"];
+	        this.headers = this.convertValues(source["headers"], KeyValue);
+	        this.body = source["body"];
+	        this.bodyBase64 = source["bodyBase64"];
+	        this.bodyModified = source["bodyModified"];
+	        this.abortStatus = source["abortStatus"];
+	        this.abortBody = source["abortBody"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class BreakpointItem {
+	    id: string;
+	    entryId: string;
+	    stage: string;
+	    ruleName: string;
+	    method: string;
+	    url: string;
+	    status?: number;
+	    headers: KeyValue[];
+	    body: string;
+	    bodyBase64?: string;
+	    isBinary: boolean;
+	    timeoutSec: number;
+	    expiresAt: number;
+	    createdAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new BreakpointItem(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.entryId = source["entryId"];
+	        this.stage = source["stage"];
+	        this.ruleName = source["ruleName"];
+	        this.method = source["method"];
+	        this.url = source["url"];
+	        this.status = source["status"];
+	        this.headers = this.convertValues(source["headers"], KeyValue);
+	        this.body = source["body"];
+	        this.bodyBase64 = source["bodyBase64"];
+	        this.isBinary = source["isBinary"];
+	        this.timeoutSec = source["timeoutSec"];
+	        this.expiresAt = source["expiresAt"];
+	        this.createdAt = source["createdAt"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class CertStatus {
+	    exists: boolean;
+	    trusted: boolean;
+	    certPath: string;
+	    fingerprintSha256: string;
+	    commonName: string;
+	    notAfter: number;
+	    platform: string;
+	    statusMessage?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new CertStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exists = source["exists"];
+	        this.trusted = source["trusted"];
+	        this.certPath = source["certPath"];
+	        this.fingerprintSha256 = source["fingerprintSha256"];
+	        this.commonName = source["commonName"];
+	        this.notAfter = source["notAfter"];
+	        this.platform = source["platform"];
+	        this.statusMessage = source["statusMessage"];
+	    }
+	}
+	export class ComposeRequest {
+	    method: string;
+	    url: string;
+	    headers: KeyValue[];
+	    body: string;
+	    bodyBase64?: string;
+	    applyRules: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new ComposeRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.method = source["method"];
+	        this.url = source["url"];
+	        this.headers = this.convertValues(source["headers"], KeyValue);
+	        this.body = source["body"];
+	        this.bodyBase64 = source["bodyBase64"];
+	        this.applyRules = source["applyRules"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EntryTiming {
+	    dnsMs: number;
+	    connectMs: number;
+	    tlsMs: number;
+	    ttfbMs: number;
+	    downloadMs: number;
+	    totalMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new EntryTiming(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.dnsMs = source["dnsMs"];
+	        this.connectMs = source["connectMs"];
+	        this.tlsMs = source["tlsMs"];
+	        this.ttfbMs = source["ttfbMs"];
+	        this.downloadMs = source["downloadMs"];
+	        this.totalMs = source["totalMs"];
+	    }
+	}
+	export class WSFrame {
+	    id: string;
+	    seq: number;
+	    direction: string;
+	    opcode: number;
+	    type: string;
+	    payload: string;
+	    payloadBase64?: string;
+	    size: number;
+	    truncated: boolean;
+	    timestampMs: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new WSFrame(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.seq = source["seq"];
+	        this.direction = source["direction"];
+	        this.opcode = source["opcode"];
+	        this.type = source["type"];
+	        this.payload = source["payload"];
+	        this.payloadBase64 = source["payloadBase64"];
+	        this.size = source["size"];
+	        this.truncated = source["truncated"];
+	        this.timestampMs = source["timestampMs"];
+	    }
+	}
+	export class SkippedRuleInfo {
+	    ruleName: string;
+	    stage: string;
+	    reason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new SkippedRuleInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ruleName = source["ruleName"];
+	        this.stage = source["stage"];
+	        this.reason = source["reason"];
+	    }
+	}
+	export class EntryDetail {
+	    id: string;
+	    seq: number;
+	    method: string;
+	    scheme: string;
+	    host: string;
+	    path: string;
+	    url: string;
+	    mappedUrl?: string;
+	    status: number;
+	    statusText?: string;
+	    contentType: string;
+	    reqSize: number;
+	    resSize: number;
+	    durationMs: number;
+	    startedAt: number;
+	    protocol: string;
+	    isTunnel: boolean;
+	    isWebSocket: boolean;
+	    matchedRules: string[];
+	    hasError: boolean;
+	    errorMessage?: string;
+	    imported: boolean;
+	    clientAddr?: string;
+	    sslPinningSuspected?: boolean;
+	    upstreamTLSError?: boolean;
+	    queryParams: KeyValue[];
+	    reqHeaders: KeyValue[];
+	    reqCookies: KeyValue[];
+	    reqBody: string;
+	    reqBodyBase64?: string;
+	    reqBodyIsBinary: boolean;
+	    reqBodyTruncated: boolean;
+	    reqContentEncoding?: string;
+	    resHeaders: KeyValue[];
+	    resCookies: KeyValue[];
+	    resBody: string;
+	    resBodyBase64?: string;
+	    resBodyIsBinary: boolean;
+	    resBodyTruncated: boolean;
+	    bodyTruncated: boolean;
+	    resContentEncoding?: string;
+	    resRawSize: number;
+	    skippedRules: SkippedRuleInfo[];
+	    wsFrames: WSFrame[];
+	    timing: EntryTiming;
+	    remoteAddr?: string;
+	    upstreamUsed?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new EntryDetail(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.seq = source["seq"];
+	        this.method = source["method"];
+	        this.scheme = source["scheme"];
+	        this.host = source["host"];
+	        this.path = source["path"];
+	        this.url = source["url"];
+	        this.mappedUrl = source["mappedUrl"];
+	        this.status = source["status"];
+	        this.statusText = source["statusText"];
+	        this.contentType = source["contentType"];
+	        this.reqSize = source["reqSize"];
+	        this.resSize = source["resSize"];
+	        this.durationMs = source["durationMs"];
+	        this.startedAt = source["startedAt"];
+	        this.protocol = source["protocol"];
+	        this.isTunnel = source["isTunnel"];
+	        this.isWebSocket = source["isWebSocket"];
+	        this.matchedRules = source["matchedRules"];
+	        this.hasError = source["hasError"];
+	        this.errorMessage = source["errorMessage"];
+	        this.imported = source["imported"];
+	        this.clientAddr = source["clientAddr"];
+	        this.sslPinningSuspected = source["sslPinningSuspected"];
+	        this.upstreamTLSError = source["upstreamTLSError"];
+	        this.queryParams = this.convertValues(source["queryParams"], KeyValue);
+	        this.reqHeaders = this.convertValues(source["reqHeaders"], KeyValue);
+	        this.reqCookies = this.convertValues(source["reqCookies"], KeyValue);
+	        this.reqBody = source["reqBody"];
+	        this.reqBodyBase64 = source["reqBodyBase64"];
+	        this.reqBodyIsBinary = source["reqBodyIsBinary"];
+	        this.reqBodyTruncated = source["reqBodyTruncated"];
+	        this.reqContentEncoding = source["reqContentEncoding"];
+	        this.resHeaders = this.convertValues(source["resHeaders"], KeyValue);
+	        this.resCookies = this.convertValues(source["resCookies"], KeyValue);
+	        this.resBody = source["resBody"];
+	        this.resBodyBase64 = source["resBodyBase64"];
+	        this.resBodyIsBinary = source["resBodyIsBinary"];
+	        this.resBodyTruncated = source["resBodyTruncated"];
+	        this.bodyTruncated = source["bodyTruncated"];
+	        this.resContentEncoding = source["resContentEncoding"];
+	        this.resRawSize = source["resRawSize"];
+	        this.skippedRules = this.convertValues(source["skippedRules"], SkippedRuleInfo);
+	        this.wsFrames = this.convertValues(source["wsFrames"], WSFrame);
+	        this.timing = this.convertValues(source["timing"], EntryTiming);
+	        this.remoteAddr = source["remoteAddr"];
+	        this.upstreamUsed = source["upstreamUsed"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class EntrySummary {
+	    id: string;
+	    seq: number;
+	    method: string;
+	    scheme: string;
+	    host: string;
+	    path: string;
+	    url: string;
+	    status: number;
+	    statusText?: string;
+	    contentType: string;
+	    reqSize: number;
+	    resSize: number;
+	    durationMs: number;
+	    startedAt: number;
+	    protocol: string;
+	    isTunnel: boolean;
+	    isWebSocket: boolean;
+	    matchedRules: string[];
+	    hasError: boolean;
+	    imported: boolean;
+	    clientAddr?: string;
+	    sslPinningSuspected?: boolean;
+	    upstreamTLSError?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new EntrySummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.seq = source["seq"];
+	        this.method = source["method"];
+	        this.scheme = source["scheme"];
+	        this.host = source["host"];
+	        this.path = source["path"];
+	        this.url = source["url"];
+	        this.status = source["status"];
+	        this.statusText = source["statusText"];
+	        this.contentType = source["contentType"];
+	        this.reqSize = source["reqSize"];
+	        this.resSize = source["resSize"];
+	        this.durationMs = source["durationMs"];
+	        this.startedAt = source["startedAt"];
+	        this.protocol = source["protocol"];
+	        this.isTunnel = source["isTunnel"];
+	        this.isWebSocket = source["isWebSocket"];
+	        this.matchedRules = source["matchedRules"];
+	        this.hasError = source["hasError"];
+	        this.imported = source["imported"];
+	        this.clientAddr = source["clientAddr"];
+	        this.sslPinningSuspected = source["sslPinningSuspected"];
+	        this.upstreamTLSError = source["upstreamTLSError"];
+	    }
+	}
+	
+	export class HeaderMod {
+	    op: string;
+	    key: string;
+	    value: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new HeaderMod(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.op = source["op"];
+	        this.key = source["key"];
+	        this.value = source["value"];
+	    }
+	}
+	
+	export class Rule {
+	    id: string;
+	    name: string;
+	    enabled: boolean;
+	    type: string;
+	    methods: string[];
+	    matchType: string;
+	    pattern: string;
+	    targetUrl?: string;
+	    preservePath?: boolean;
+	    localPath?: string;
+	    isDir?: boolean;
+	    mockStatus?: number;
+	    mockHeaders?: KeyValue[];
+	    mockBody?: string;
+	    rewriteStatus?: number;
+	    headerMods?: HeaderMod[];
+	    queryMods?: HeaderMod[];
+	    bodyMod?: BodyMod;
+	
+	    static createFrom(source: any = {}) {
+	        return new Rule(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.enabled = source["enabled"];
+	        this.type = source["type"];
+	        this.methods = source["methods"];
+	        this.matchType = source["matchType"];
+	        this.pattern = source["pattern"];
+	        this.targetUrl = source["targetUrl"];
+	        this.preservePath = source["preservePath"];
+	        this.localPath = source["localPath"];
+	        this.isDir = source["isDir"];
+	        this.mockStatus = source["mockStatus"];
+	        this.mockHeaders = this.convertValues(source["mockHeaders"], KeyValue);
+	        this.mockBody = source["mockBody"];
+	        this.rewriteStatus = source["rewriteStatus"];
+	        this.headerMods = this.convertValues(source["headerMods"], HeaderMod);
+	        this.queryMods = this.convertValues(source["queryMods"], HeaderMod);
+	        this.bodyMod = this.convertValues(source["bodyMod"], BodyMod);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class RuleGroup {
+	    id: string;
+	    name: string;
+	    enabled: boolean;
+	    rules: Rule[];
+	
+	    static createFrom(source: any = {}) {
+	        return new RuleGroup(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.enabled = source["enabled"];
+	        this.rules = this.convertValues(source["rules"], Rule);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ThrottleConfig {
+	    enabled: boolean;
+	    preset: string;
+	    downlinkKbps: number;
+	    uplinkKbps: number;
+	    latencyMs: number;
+	    jitterMs: number;
+	    matchDomains: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ThrottleConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.enabled = source["enabled"];
+	        this.preset = source["preset"];
+	        this.downlinkKbps = source["downlinkKbps"];
+	        this.uplinkKbps = source["uplinkKbps"];
+	        this.latencyMs = source["latencyMs"];
+	        this.jitterMs = source["jitterMs"];
+	        this.matchDomains = source["matchDomains"];
+	    }
+	}
+	export class UpstreamConfig {
+	    mode: string;
+	    address: string;
+	    username?: string;
+	    password?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UpstreamConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.address = source["address"];
+	        this.username = source["username"];
+	        this.password = source["password"];
+	    }
+	}
+	export class ProxyConfig {
+	    port: number;
+	    allowLAN: boolean;
+	    systemProxyOnStart: boolean;
+	    httpsDecryptEnabled: boolean;
+	    httpsDecryptMode: string;
+	    httpsBlacklist: string[];
+	    httpsWhitelist: string[];
+	    verifyUpstreamTLS: boolean;
+	    ignoreUpstreamTLSHosts: string[];
+	    upstream: UpstreamConfig;
+	    throttle: ThrottleConfig;
+	    breakpointsEnabled: boolean;
+	    breakpointTimeoutSec: number;
+	    maxEntries: number;
+	    maxBodyBytes: number;
+	    ruleGroups: RuleGroup[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.port = source["port"];
+	        this.allowLAN = source["allowLAN"];
+	        this.systemProxyOnStart = source["systemProxyOnStart"];
+	        this.httpsDecryptEnabled = source["httpsDecryptEnabled"];
+	        this.httpsDecryptMode = source["httpsDecryptMode"];
+	        this.httpsBlacklist = source["httpsBlacklist"];
+	        this.httpsWhitelist = source["httpsWhitelist"];
+	        this.verifyUpstreamTLS = source["verifyUpstreamTLS"];
+	        this.ignoreUpstreamTLSHosts = source["ignoreUpstreamTLSHosts"];
+	        this.upstream = this.convertValues(source["upstream"], UpstreamConfig);
+	        this.throttle = this.convertValues(source["throttle"], ThrottleConfig);
+	        this.breakpointsEnabled = source["breakpointsEnabled"];
+	        this.breakpointTimeoutSec = source["breakpointTimeoutSec"];
+	        this.maxEntries = source["maxEntries"];
+	        this.maxBodyBytes = source["maxBodyBytes"];
+	        this.ruleGroups = this.convertValues(source["ruleGroups"], RuleGroup);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ProxyStatus {
+	    running: boolean;
+	    port: number;
+	    listenAddr: string;
+	    allowLAN: boolean;
+	    systemProxyEnabled: boolean;
+	    upstreamKind: string;
+	    upstreamLabel: string;
+	    pacError?: string;
+	    pendingBreakpoints: number;
+	    totalCaptured: number;
+	    lastError?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProxyStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.running = source["running"];
+	        this.port = source["port"];
+	        this.listenAddr = source["listenAddr"];
+	        this.allowLAN = source["allowLAN"];
+	        this.systemProxyEnabled = source["systemProxyEnabled"];
+	        this.upstreamKind = source["upstreamKind"];
+	        this.upstreamLabel = source["upstreamLabel"];
+	        this.pacError = source["pacError"];
+	        this.pendingBreakpoints = source["pendingBreakpoints"];
+	        this.totalCaptured = source["totalCaptured"];
+	        this.lastError = source["lastError"];
+	    }
+	}
+	
+	
+	
+	
+	
+
+}
+
 export namespace state {
 	
 	export class AIConfig {

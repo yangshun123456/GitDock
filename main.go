@@ -3,7 +3,10 @@ package main
 import (
 	"embed"
 	"os"
+	"os/signal"
 	"runtime"
+	"syscall"
+	"time"
 
 	"gitdock/internal/env"
 	"gitdock/internal/ipc"
@@ -68,6 +71,24 @@ func main() {
 	if initialOpen != nil {
 		app.SetInitialOpenFile(*initialOpen)
 	}
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		<-sigCh
+		if app.proxyMgr != nil {
+			app.proxyMgr.Shutdown()
+		}
+		if app.ctx != nil {
+			wailsruntime.Quit(app.ctx)
+			select {
+			case <-sigCh:
+			case <-time.After(1500 * time.Millisecond):
+			}
+		}
+		os.Exit(0)
+	}()
 
 	opts := &options.App{
 		Title:     "GitDock",

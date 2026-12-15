@@ -170,6 +170,10 @@ export function GetStashFiles(arg1, arg2) {
   return window['go']['main']['App']['GetStashFiles'](arg1, arg2);
 }
 
+export function GetSystemClipboardChangeCount() {
+  return window['go']['main']['App']['GetSystemClipboardChangeCount']();
+}
+
 export function ImportExternalPaths(arg1, arg2, arg3) {
   return window['go']['main']['App']['ImportExternalPaths'](arg1, arg2, arg3);
 }
@@ -236,6 +240,118 @@ export function ProbeNetworkBatch(arg1, arg2) {
 
 export function ProbeNetworkTarget(arg1, arg2) {
   return window['go']['main']['App']['ProbeNetworkTarget'](arg1, arg2);
+}
+
+export function ProxyAddHttpsRule(arg1, arg2) {
+  return window['go']['main']['App']['ProxyAddHttpsRule'](arg1, arg2);
+}
+
+export function ProxyAddIgnoreTLSHost(arg1) {
+  return window['go']['main']['App']['ProxyAddIgnoreTLSHost'](arg1);
+}
+
+export function ProxyClearEntries() {
+  return window['go']['main']['App']['ProxyClearEntries']();
+}
+
+export function ProxyConsumeRecoveredNotice() {
+  return window['go']['main']['App']['ProxyConsumeRecoveredNotice']();
+}
+
+export function ProxyCopyCurl(arg1) {
+  return window['go']['main']['App']['ProxyCopyCurl'](arg1);
+}
+
+export function ProxyExportCert() {
+  return window['go']['main']['App']['ProxyExportCert']();
+}
+
+export function ProxyExportHAR(arg1) {
+  return window['go']['main']['App']['ProxyExportHAR'](arg1);
+}
+
+export function ProxyGetCertStatus() {
+  return window['go']['main']['App']['ProxyGetCertStatus']();
+}
+
+export function ProxyGetConfig() {
+  return window['go']['main']['App']['ProxyGetConfig']();
+}
+
+export function ProxyGetEntryDetail(arg1) {
+  return window['go']['main']['App']['ProxyGetEntryDetail'](arg1);
+}
+
+export function ProxyGetLanAddresses() {
+  return window['go']['main']['App']['ProxyGetLanAddresses']();
+}
+
+export function ProxyGetPendingBreakpoints() {
+  return window['go']['main']['App']['ProxyGetPendingBreakpoints']();
+}
+
+export function ProxyGetStatus() {
+  return window['go']['main']['App']['ProxyGetStatus']();
+}
+
+export function ProxyImportHAR() {
+  return window['go']['main']['App']['ProxyImportHAR']();
+}
+
+export function ProxyInstallCert() {
+  return window['go']['main']['App']['ProxyInstallCert']();
+}
+
+export function ProxyListEntries() {
+  return window['go']['main']['App']['ProxyListEntries']();
+}
+
+export function ProxyPickLocalDir() {
+  return window['go']['main']['App']['ProxyPickLocalDir']();
+}
+
+export function ProxyPickLocalFile() {
+  return window['go']['main']['App']['ProxyPickLocalFile']();
+}
+
+export function ProxyRegenerateCert() {
+  return window['go']['main']['App']['ProxyRegenerateCert']();
+}
+
+export function ProxyReplay(arg1) {
+  return window['go']['main']['App']['ProxyReplay'](arg1);
+}
+
+export function ProxyResolveBreakpoint(arg1) {
+  return window['go']['main']['App']['ProxyResolveBreakpoint'](arg1);
+}
+
+export function ProxySaveConfig(arg1) {
+  return window['go']['main']['App']['ProxySaveConfig'](arg1);
+}
+
+export function ProxySaveRuleGroups(arg1) {
+  return window['go']['main']['App']['ProxySaveRuleGroups'](arg1);
+}
+
+export function ProxySendRequest(arg1) {
+  return window['go']['main']['App']['ProxySendRequest'](arg1);
+}
+
+export function ProxyStart() {
+  return window['go']['main']['App']['ProxyStart']();
+}
+
+export function ProxyStop() {
+  return window['go']['main']['App']['ProxyStop']();
+}
+
+export function ProxyToggleSystemProxy(arg1) {
+  return window['go']['main']['App']['ProxyToggleSystemProxy'](arg1);
+}
+
+export function ProxyUpdateThrottle(arg1) {
+  return window['go']['main']['App']['ProxyUpdateThrottle'](arg1);
 }
 
 export function Pull(arg1, arg2) {
