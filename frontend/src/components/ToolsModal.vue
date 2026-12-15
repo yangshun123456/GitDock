@@ -14,6 +14,7 @@ import ImageBase64Tool from './ImageBase64Tool.vue'
 import SvgIconfontTool from './SvgIconfontTool.vue'
 import NetProbeTool from './NetProbeTool.vue'
 import TextDiffTool from './TextDiffTool.vue'
+import PacketCaptureTool from './proxy/PacketCaptureTool.vue'
 import {
   escapeJsonString,
   formatJson,
@@ -788,25 +789,13 @@ onBeforeUnmount(() => {
         <!-- Tool Workspace: IP & Port Reachability Probe -->
         <NetProbeTool v-show="activeTool === 'net-probe'" />
 
-        <!-- Tool Workspace: HTTP / HTTPS / WS Packet Capture (mounted by PacketCaptureTool in Task 12) -->
-        <section
+        <!-- Tool Workspace: HTTP / HTTPS / WS Packet Capture -->
+        <PacketCaptureTool
           v-show="activeTool === 'packet-capture'"
-          class="flex-1 flex flex-col items-center justify-center min-w-0 min-h-0 overflow-hidden p-6 gap-3"
-          data-tool-slot="packet-capture"
-        >
-          <div class="text-sm font-semibold">抓包调试工作台</div>
-          <div class="text-xs" style="color: var(--gk-muted);">
-            HTTP / HTTPS / WS 抓包面板将在下一步挂载（当前已就绪 Store、离页自动停抓与 JSON 联动接口）
-          </div>
-          <button
-            type="button"
-            class="px-2.5 py-1 rounded text-xs cursor-pointer hover:bg-[var(--gk-hover)]"
-            style="border: 1px solid var(--gk-border); color: var(--gk-muted);"
-            @click="sidebarCollapsed = !sidebarCollapsed"
-          >
-            {{ sidebarCollapsed ? '展开工具侧栏' : '折叠工具侧栏' }}
-          </button>
-        </section>
+          :sidebar-collapsed="sidebarCollapsed"
+          @toggle-sidebar="sidebarCollapsed = !sidebarCollapsed"
+          @send-to-json="handleSendToJson"
+        />
       </div>
   </div>
 </template>
