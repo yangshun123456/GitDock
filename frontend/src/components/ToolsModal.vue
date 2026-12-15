@@ -11,6 +11,8 @@ import { cmChineseSearchExtension } from '../utils/cmChineseSearch'
 import JsonTreeNode from './JsonTreeNode.vue'
 import ImageBase64Tool from './ImageBase64Tool.vue'
 import SvgIconfontTool from './SvgIconfontTool.vue'
+import NetProbeTool from './NetProbeTool.vue'
+import TextDiffTool from './TextDiffTool.vue'
 import {
   escapeJsonString,
   formatJson,
@@ -32,7 +34,7 @@ const emit = defineEmits<{
 
 const ws = useWorkspaceStore()
 
-type ToolId = 'json' | 'image-base64' | 'svg-iconfont'
+type ToolId = 'json' | 'text-diff' | 'image-base64' | 'svg-iconfont' | 'net-probe'
 type OutputLang = 'json' | 'ts' | 'go' | 'text'
 
 interface ToolEntry {
@@ -54,6 +56,14 @@ const tools: ToolEntry[] = [
     desc: '格式化、压缩、转义/去转义、Key 排序、转 TS / Go'
   },
   {
+    id: 'text-diff',
+    name: '文本 / JSON 对比',
+    badge: 'DIFF',
+    badgeBg: 'rgba(76, 139, 245, 0.22)',
+    badgeColor: '#93c5fd',
+    desc: '左右并排高亮行内差异、支持 JSON 自动排序 Key 语义对比、仅看差异与导出 Patch'
+  },
+  {
     id: 'image-base64',
     name: '图片转 Base64',
     badge: 'B64',
@@ -68,6 +78,14 @@ const tools: ToolEntry[] = [
     badgeBg: 'rgba(251, 146, 60, 0.22)',
     badgeColor: '#fdba74',
     desc: '批量处理 SVG 符合 iconfont 规范：1024 画布、描边转轮廓、去底框与 ZIP 导出'
+  },
+  {
+    id: 'net-probe',
+    name: '网络连通测试',
+    badge: 'NET',
+    badgeBg: 'rgba(56, 161, 105, 0.22)',
+    badgeColor: '#86efac',
+    desc: '检测 IP (Ping) 与 IP+端口 (TCP) 是否连通，支持 URL 解析、常用端口快捷测与批量并发探测'
   }
 ]
 
@@ -674,11 +692,17 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
+        <!-- Tool Workspace: Text / JSON Diff -->
+        <TextDiffTool v-show="activeTool === 'text-diff'" />
+
         <!-- Tool Workspace: Image <-> Base64 -->
         <ImageBase64Tool v-show="activeTool === 'image-base64'" :active="open && activeTool === 'image-base64'" />
 
         <!-- Tool Workspace: SVG Iconfont Normalizer (Batch) -->
         <SvgIconfontTool v-show="activeTool === 'svg-iconfont'" />
+
+        <!-- Tool Workspace: IP & Port Reachability Probe -->
+        <NetProbeTool v-show="activeTool === 'net-probe'" />
       </div>
   </div>
 </template>

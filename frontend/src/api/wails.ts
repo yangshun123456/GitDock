@@ -582,6 +582,26 @@ export const detectInkscape = (): Promise<InkscapeInfo> =>
 export const convertSvgWithInkscape = (rawSvg: string): Promise<string> =>
   AppBindings.ConvertSvgWithInkscape(rawSvg)
 
+export interface NetworkProbeResult {
+  input: string
+  mode: 'tcp' | 'ping' | 'invalid' | string
+  host: string
+  port: number
+  resolvedIp: string
+  reachable: boolean
+  latencyMs: number
+  packetLoss: string
+  message: string
+  detail: string
+  checkedAt: number
+}
+
+export const probeNetworkTarget = (rawTarget: string, timeoutMs = 3000): Promise<NetworkProbeResult> =>
+  AppBindings.ProbeNetworkTarget(rawTarget, timeoutMs)
+
+export const probeNetworkBatch = (targets: string[], timeoutMs = 3000): Promise<NetworkProbeResult[]> =>
+  AppBindings.ProbeNetworkBatch(targets, timeoutMs)
+
 export function onNativeFileDrop(handler: (x: number, y: number, paths: string[]) => void): () => void {
   try {
     OnFileDrop(handler, false)

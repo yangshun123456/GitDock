@@ -230,6 +230,14 @@ export function PreviewPush(arg1, arg2) {
   return window['go']['main']['App']['PreviewPush'](arg1, arg2);
 }
 
+export function ProbeNetworkBatch(arg1, arg2) {
+  return window['go']['main']['App']['ProbeNetworkBatch'](arg1, arg2);
+}
+
+export function ProbeNetworkTarget(arg1, arg2) {
+  return window['go']['main']['App']['ProbeNetworkTarget'](arg1, arg2);
+}
+
 export function Pull(arg1, arg2) {
   return window['go']['main']['App']['Pull'](arg1, arg2);
 }

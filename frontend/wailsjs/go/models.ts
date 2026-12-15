@@ -1092,6 +1092,43 @@ export namespace main {
 
 }
 
+export namespace netprobe {
+	
+	export class ProbeResult {
+	    input: string;
+	    mode: string;
+	    host: string;
+	    port: number;
+	    resolvedIp: string;
+	    reachable: boolean;
+	    latencyMs: number;
+	    packetLoss: string;
+	    message: string;
+	    detail: string;
+	    checkedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ProbeResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.input = source["input"];
+	        this.mode = source["mode"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.resolvedIp = source["resolvedIp"];
+	        this.reachable = source["reachable"];
+	        this.latencyMs = source["latencyMs"];
+	        this.packetLoss = source["packetLoss"];
+	        this.message = source["message"];
+	        this.detail = source["detail"];
+	        this.checkedAt = source["checkedAt"];
+	    }
+	}
+
+}
+
 export namespace state {
 	
 	export class AIConfig {

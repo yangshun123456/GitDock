@@ -25,7 +25,7 @@ const viewMode = ref<'path' | 'tree'>('path')
 const sortAsc = ref(true)
 const trackedOpen = ref(true)
 const untrackedOpen = ref(true)
-const neverCommitOpen = ref(true)
+const neverCommitOpen = ref(false)
 
 // AI Commit Message Generation (A1) & Historical Commit Explanation (A4)
 const aiGeneratingCommit = ref(false)

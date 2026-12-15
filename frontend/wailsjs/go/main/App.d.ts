@@ -7,6 +7,7 @@ import {ipc} from '../models';
 import {terminal} from '../models';
 import {fs} from '../models';
 import {main} from '../models';
+import {netprobe} from '../models';
 
 export function AIExecutePlannedCommand(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 
@@ -121,6 +122,10 @@ export function PickScanDirectory():Promise<string>;
 export function PreviewMerge(arg1:string,arg2:string):Promise<git.MergePreview>;
 
 export function PreviewPush(arg1:string,arg2:string):Promise<git.PushPreview>;
+
+export function ProbeNetworkBatch(arg1:Array<string>,arg2:number):Promise<Array<netprobe.ProbeResult>>;
+
+export function ProbeNetworkTarget(arg1:string,arg2:number):Promise<netprobe.ProbeResult>;
 
 export function Pull(arg1:string,arg2:string):Promise<git.OpResult>;
 

@@ -14,6 +14,7 @@ import (
 	"gitdock/internal/fs"
 	"gitdock/internal/git"
 	"gitdock/internal/ipc"
+	"gitdock/internal/netprobe"
 	"gitdock/internal/state"
 	"gitdock/internal/terminal"
 
@@ -511,6 +512,14 @@ func (a *App) DetectInkscape() fs.InkscapeInfo {
 
 func (a *App) ConvertSvgWithInkscape(rawSvg string) (string, error) {
 	return fs.ConvertSvgWithInkscape(rawSvg)
+}
+
+func (a *App) ProbeNetworkTarget(rawTarget string, timeoutMs int) netprobe.ProbeResult {
+	return netprobe.ProbeTarget(a.ctx, rawTarget, timeoutMs)
+}
+
+func (a *App) ProbeNetworkBatch(targets []string, timeoutMs int) []netprobe.ProbeResult {
+	return netprobe.ProbeBatch(a.ctx, targets, timeoutMs)
 }
 
 // SaveTextFileDialog opens a native OS Save dialog and writes UTF-8 text content to the chosen path.
