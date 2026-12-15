@@ -528,6 +528,13 @@ func (b *bufferedConn) Read(p []byte) (int, error) {
 }
 
 func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTLS bool, clientAddr string) {
+	_ = s.handleHTTPExchangeWithID(w, r, isTLS, clientAddr, uuid.NewString())
+}
+
+func (s *Server) handleHTTPExchangeWithID(w http.ResponseWriter, r *http.Request, isTLS bool, clientAddr, entryID string) error {
+	if entryID == "" {
+		entryID = uuid.NewString()
+	}
 	started := time.Now()
 	cfg, _, _, _ := s.snapshotConfig()
 	maxBody := cfg.MaxBodyBytes
@@ -546,7 +553,6 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	}
 	origHostOnly := stripHostPort(origHost)
 
-	entryID := uuid.NewString()
 	var matchedRules []string
 	var skippedRules []SkippedRuleInfo
 
@@ -557,7 +563,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	}
 	if reqReadErr != nil {
 		http.Error(w, "read request body failed", http.StatusBadRequest)
-		return
+		return reqReadErr
 	}
 	reqBodyBytes := reqHead
 
@@ -573,7 +579,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	outURL, err := url.Parse(effectiveURLStr)
 	if err != nil {
 		http.Error(w, "invalid target url: "+err.Error(), http.StatusBadGateway)
-		return
+		return err
 	}
 
 	outMethod := r.Method
@@ -610,7 +616,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 						abortStatus, fmt.Sprintf("%d Aborted", abortStatus), "HTTP/1.1", clientAddr, "",
 						outReqHeaders, reqBodyBytes, int64(len(reqBodyBytes)), reqTruncated,
 						w.Header(), abortBody, int64(len(abortBody)), false, matchedRules, skippedRules, true, "请求已被断点中止", false)
-					return
+					return nil
 				}
 				if dec.Method != "" {
 					outMethod = dec.Method
@@ -665,7 +671,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 				resStatus, "", "HTTP/1.1", clientAddr, localRes.Source,
 				outReqHeaders, reqBodyBytes, int64(len(reqBodyBytes)), reqTruncated,
 				resHeaders, resBody, int64(len(resBody)), false, matchedRules, skippedRules, true, "响应已被断点中止", false)
-			return
+			return nil
 		}
 
 		setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
@@ -674,7 +680,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			resStatus, http.StatusText(resStatus), "HTTP/1.1", clientAddr, localRes.Source,
 			outReqHeaders, reqBodyBytes, int64(len(reqBodyBytes)), reqTruncated,
 			resHeaders, resBody, int64(len(resBody)), false, matchedRules, skippedRules, localRes.Error != "", localRes.Error, false)
-		return
+		return nil
 	}
 
 	// Stage 4a: Request Rewrite.
@@ -694,7 +700,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 	outReq, err := http.NewRequestWithContext(r.Context(), outMethod, outURL.String(), nil)
 	if err != nil {
 		http.Error(w, "build upstream request failed: "+err.Error(), http.StatusBadGateway)
-		return
+		return err
 	}
 	outReq.Header = outReqHeaders
 
@@ -732,7 +738,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			http.StatusBadGateway, "502 Bad Gateway", "HTTP/1.1", clientAddr, upstreamDesc,
 			outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated,
 			http.Header{}, []byte(errMsg), int64(len(errMsg)), false, matchedRules, skippedRules, true, errMsg, tlsErr)
-		return
+		return err
 	}
 	defer resp.Body.Close()
 
@@ -767,14 +773,14 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			})
 		}
 		s.streamPassthroughResponse(w, resp, resHeaders, downKbps, effLat, maxBody, entryID, started, outMethod, scheme, origHost, r.URL.RequestURI(), origURL, mappedURL, clientAddr, upstreamDesc, outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated, matchedRules, skippedRules)
-		return
+		return nil
 	}
 
 	// Read up to maxBody+1 bytes to detect unknown-length (>2MB) responses mid-stream.
 	resHead, resRest, resOverflow, rErr := readBodyBounded(resp.Body, maxBody)
 	if rErr != nil && !errors.Is(rErr, io.EOF) {
 		http.Error(w, "read upstream body failed: "+rErr.Error(), http.StatusBadGateway)
-		return
+		return rErr
 	}
 
 	if resOverflow {
@@ -807,7 +813,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			resp.StatusCode, resp.Status, resp.Proto, clientAddr, upstreamDesc,
 			outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated,
 			resHeaders, preview, totalResBytes, true, matchedRules, skippedRules, false, "", false)
-		return
+		return nil
 	}
 
 	// Response fits within maxBody: run Stage 4b Response Rewrite and Stage 5 Response Breakpoint.
@@ -834,7 +840,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 			resStatus, "", resp.Proto, clientAddr, upstreamDesc,
 			outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated,
 			resHeaders, resBody, int64(len(resBody)), false, matchedRules, skippedRules, true, "响应已被断点中止", false)
-		return
+		return nil
 	}
 
 	setResponseLengthHeader(resHeaders, outMethod, resStatus, len(resBody))
@@ -844,6 +850,7 @@ func (s *Server) handleHTTPExchange(w http.ResponseWriter, r *http.Request, isTL
 		resStatus, resp.Status, resp.Proto, clientAddr, upstreamDesc,
 		outReq.Header, reqBodyBytes, reqTotalSize, reqTruncated,
 		resHeaders, resBody, int64(len(resBody)), false, matchedRules, skippedRules, false, "", false)
+	return nil
 }
 
 func (s *Server) maybeApplyResponseBreakpoint(
