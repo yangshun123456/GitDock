@@ -34,6 +34,7 @@ const reqTab = ref<'headers' | 'body'>('headers')
 
 const IGNORED_SEED_HEADERS = new Set([
   'content-length',
+  'content-encoding',
   'connection',
   'transfer-encoding',
   'upgrade',

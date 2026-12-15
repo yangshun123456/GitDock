@@ -94,8 +94,23 @@ function cloneConfig(cfg: ProxyConfig): ProxyConfig {
   }
 }
 
+function applyPresetRatesIfNamed(throttle: ProxyConfig['throttle']) {
+  if (!throttle.enabled) return
+  if (throttle.preset === 'wifi' || throttle.preset === '4g' || throttle.preset === '3g') {
+    const preset = THROTTLE_PRESETS.find((p) => p.id === throttle.preset)
+    if (preset) {
+      throttle.downlinkKbps = preset.down
+      throttle.uplinkKbps = preset.up
+      throttle.latencyMs = preset.latency
+      throttle.jitterMs = preset.jitter
+    }
+  }
+}
+
 function hydrateDraft() {
+  confirmRegenOpen.value = false
   draft.value = cloneConfig(proxy.config)
+  applyPresetRatesIfNamed(draft.value.throttle)
   const mb = (proxy.config.maxBodyBytes || 2 * 1024 * 1024) / (1024 * 1024)
   maxBodyMb.value = Math.max(0.5, Math.round(mb * 10) / 10)
   newIgnoreHost.value = ''
@@ -110,6 +125,8 @@ watch(
     if (isOpen) {
       activeTab.value = props.initialTab || 'cert'
       hydrateDraft()
+    } else {
+      confirmRegenOpen.value = false
     }
   },
   { immediate: true }

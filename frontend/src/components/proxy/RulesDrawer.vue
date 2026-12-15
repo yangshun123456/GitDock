@@ -433,6 +433,37 @@ async function saveAllRules() {
         emit('toast', { type: 'warning', message: `启用中的规则「${r.name}」必须填写 URL 匹配表达式` })
         return
       }
+      if (r.enabled && r.matchType === 'regex') {
+        try {
+          new RegExp(r.pattern.trim())
+        } catch (err) {
+          selectedGroupId.value = g.id
+          selectedRuleId.value = r.id
+          emit('toast', {
+            type: 'warning',
+            message: `规则「${r.name}」的 URL 正则表达式语法无效：${err instanceof Error ? err.message : String(err)}`
+          })
+          return
+        }
+      }
+      if (
+        r.enabled &&
+        (r.type === 'rewrite_request' || r.type === 'rewrite_response') &&
+        r.bodyMod?.mode === 'regex_replace' &&
+        r.bodyMod.find
+      ) {
+        try {
+          new RegExp(r.bodyMod.find)
+        } catch (err) {
+          selectedGroupId.value = g.id
+          selectedRuleId.value = r.id
+          emit('toast', {
+            type: 'warning',
+            message: `规则「${r.name}」的 Body 替换正则表达式语法无效：${err instanceof Error ? err.message : String(err)}`
+          })
+          return
+        }
+      }
       if (r.enabled && r.type === 'map_remote' && !r.targetUrl?.trim()) {
         selectedGroupId.value = g.id
         selectedRuleId.value = r.id
