@@ -78,3 +78,43 @@ func TestFileTreeCrudAndImportOps(t *testing.T) {
 		t.Fatalf("expected .git deletion to be blocked")
 	}
 }
+
+func TestParseClipboardPathLines(t *testing.T) {
+	dir := t.TempDir()
+	fileA := filepath.Join(dir, "doc spec.md")
+	fileB := filepath.Join(dir, "说明.txt")
+	if err := os.WriteFile(fileA, []byte("a"), 0o644); err != nil {
+		t.Fatalf("write fileA: %v", err)
+	}
+	if err := os.WriteFile(fileB, []byte("b"), 0o644); err != nil {
+		t.Fatalf("write fileB: %v", err)
+	}
+
+	// Single existing absolute path (with quotes)
+	got := parseClipboardPathLines(`"` + fileA + `"`)
+	if len(got) != 1 || got[0] != fileA {
+		t.Fatalf("quoted path parse failed: got %v, want [%s]", got, fileA)
+	}
+
+	// Multiple lines including file:// URI with percent encoding & duplicate
+	rawMulti := "file://" + filepath.ToSlash(dir) + "/doc%20spec.md\n" + fileB + "\n" + fileA + "\n"
+	gotMulti := parseClipboardPathLines(rawMulti)
+	if len(gotMulti) != 2 || gotMulti[0] != fileA || gotMulti[1] != fileB {
+		t.Fatalf("multi-line parse failed: got %v, want [%s %s]", gotMulti, fileA, fileB)
+	}
+
+	// Normal prose or code text must NOT match
+	if res := parseClipboardPathLines("hello world\nconst x = 1"); len(res) != 0 {
+		t.Fatalf("expected normal text to yield empty slice, got %v", res)
+	}
+
+	// Non-existent absolute path must NOT match
+	if res := parseClipboardPathLines(filepath.Join(dir, "missing.md")); len(res) != 0 {
+		t.Fatalf("expected missing path to yield empty slice, got %v", res)
+	}
+
+	// Mixed valid path + invalid line must NOT match
+	if res := parseClipboardPathLines(fileA + "\nnot a path"); len(res) != 0 {
+		t.Fatalf("expected mixed lines to yield empty slice, got %v", res)
+	}
+}

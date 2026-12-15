@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -340,32 +341,151 @@ func ImportExternalPaths(repoPath, destDirRelPath string, absPaths []string) ([]
 	return imported, nil
 }
 
-// GetSystemClipboardFiles reads file/folder paths copied in macOS Finder or Windows Explorer.
+// parseClipboardPathLines parses newline-separated file:// URIs or absolute host paths.
+// It returns paths only if every non-empty line resolves to an existing file or directory on disk.
+func parseClipboardPathLines(raw string) []string {
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
+			s = strings.TrimSpace(s[1 : len(s)-1])
+		}
+		if s == "" {
+			return nil
+		}
+		if strings.HasPrefix(strings.ToLower(s), "file://") {
+			u, err := url.Parse(s)
+			if err != nil || !strings.EqualFold(u.Scheme, "file") {
+				return nil
+			}
+			p := u.Path
+			if runtime.GOOS == "windows" && len(p) >= 3 && p[0] == '/' && p[2] == ':' {
+				p = p[1:]
+			}
+			s = filepath.FromSlash(p)
+		}
+		clean := filepath.Clean(s)
+		if !filepath.IsAbs(clean) {
+			return nil
+		}
+		if _, err := os.Stat(clean); err != nil {
+			return nil
+		}
+		if _, dup := seen[clean]; !dup {
+			seen[clean] = struct{}{}
+			out = append(out, clean)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+type darwinClipboardPayload struct {
+	Paths []string `json:"paths"`
+	Text  string   `json:"text"`
+}
+
+// GetSystemClipboardChangeCount returns a lightweight signature that changes whenever the OS clipboard updates.
+func GetSystemClipboardChangeCount() string {
+	switch runtime.GOOS {
+	case "darwin":
+		out, err := exec.Command(
+			"osascript",
+			"-l", "JavaScript",
+			"-e", `ObjC.import("AppKit"); String($.NSPasteboard.generalPasteboard.changeCount);`,
+		).Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(out))
+	case "windows":
+		paths, err := GetSystemClipboardFiles()
+		if err != nil || len(paths) == 0 {
+			return ""
+		}
+		return strings.Join(paths, "\n")
+	default:
+		return ""
+	}
+}
+
+// GetSystemClipboardFiles reads file/folder paths copied in macOS Finder or Windows Explorer
+// (with fallbacks for NSFilenamesPboardType, raw public.file-url items, and copied absolute path lines).
 func GetSystemClipboardFiles() ([]string, error) {
 	switch runtime.GOOS {
 	case "darwin":
 		script := `ObjC.import("AppKit");
 var pb = $.NSPasteboard.generalPasteboard;
-var urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
 var out = [];
+var seen = {};
+function addPath(p) {
+  if (!p || typeof p !== "string") return;
+  if (!seen[p]) { seen[p] = true; out.push(p); }
+}
+var urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({NSPasteboardURLReadingFileURLsOnlyKey: true}));
 if (urls && urls.count > 0) {
   for (var i = 0; i < urls.count; i++) {
     var u = urls.objectAtIndex(i);
     if (u && u.fileURL) {
-      out.push(ObjC.unwrap(u.path));
+      var resolved = u.filePathURL || u;
+      addPath(ObjC.unwrap(resolved.path));
     }
   }
 }
-JSON.stringify(out);`
+if (out.length === 0) {
+  var names = pb.propertyListForType($.NSFilenamesPboardType);
+  if (names && names.count > 0) {
+    for (var j = 0; j < names.count; j++) {
+      addPath(ObjC.unwrap(names.objectAtIndex(j)));
+    }
+  }
+}
+if (out.length === 0) {
+  var items = pb.pasteboardItems;
+  if (items && items.count > 0) {
+    for (var k = 0; k < items.count; k++) {
+      var s = items.objectAtIndex(k).stringForType($("public.file-url"));
+      if (s) {
+        var fu = $.NSURL.URLWithString(s);
+        if (fu && fu.fileURL) {
+          var rf = fu.filePathURL || fu;
+          addPath(ObjC.unwrap(rf.path));
+        }
+      }
+    }
+  }
+}
+var text = "";
+if (out.length === 0) {
+  var strObj = pb.stringForType($.NSPasteboardTypeString);
+  if (strObj) {
+    text = ObjC.unwrap(strObj);
+  }
+}
+JSON.stringify({ paths: out, text: text });`
 		out, err := exec.Command("osascript", "-l", "JavaScript", "-e", script).Output()
 		if err != nil {
 			return []string{}, nil
 		}
-		var paths []string
-		if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &paths); jsonErr != nil {
+		var payload darwinClipboardPayload
+		if jsonErr := json.Unmarshal([]byte(strings.TrimSpace(string(out))), &payload); jsonErr != nil {
 			return []string{}, nil
 		}
-		return paths, nil
+		if len(payload.Paths) > 0 {
+			return payload.Paths, nil
+		}
+		if fallback := parseClipboardPathLines(payload.Text); len(fallback) > 0 {
+			return fallback, nil
+		}
+		return []string{}, nil
 
 	case "windows":
 		out, err := exec.Command(
@@ -375,16 +495,30 @@ JSON.stringify(out);`
 			"-Command",
 			"Get-Clipboard -Format FileDropList | ForEach-Object { $_.FullName }",
 		).Output()
-		if err != nil {
-			return []string{}, nil
-		}
-		var paths []string
-		for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
-			if t := strings.TrimSpace(line); t != "" {
-				paths = append(paths, t)
+		if err == nil {
+			var paths []string
+			for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+				if t := strings.TrimSpace(line); t != "" {
+					paths = append(paths, t)
+				}
+			}
+			if len(paths) > 0 {
+				return paths, nil
 			}
 		}
-		return paths, nil
+		rawOut, rawErr := exec.Command(
+			"powershell",
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			"Get-Clipboard -Raw",
+		).Output()
+		if rawErr == nil {
+			if fallback := parseClipboardPathLines(string(rawOut)); len(fallback) > 0 {
+				return fallback, nil
+			}
+		}
+		return []string{}, nil
 
 	default:
 		return []string{}, nil

@@ -163,7 +163,13 @@ export const useWorkspaceStore = defineStore('workspace', {
     lastAutoFetchAt: {} as Record<string, number>,
     fileTreeRevision: 0,
     pendingTreeLocate: null as { repoPath: string; relPath: string; token: number } | null,
-    fileClipboard: null as { repoPath: string; relPath: string; isDir: boolean; mode: 'copy' | 'cut' } | null,
+    fileClipboard: null as {
+      repoPath: string
+      relPath: string
+      isDir: boolean
+      mode: 'copy' | 'cut'
+      sysChangeCount?: string | null
+    } | null,
     gitLogs: [] as GitCommandLogEntry[],
     gitLogOpen: false
   }),
@@ -1185,7 +1191,15 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.fileTreeRevision++
     },
 
-    setFileClipboard(payload: { repoPath: string; relPath: string; isDir: boolean; mode: 'copy' | 'cut' } | null) {
+    setFileClipboard(
+      payload: {
+        repoPath: string
+        relPath: string
+        isDir: boolean
+        mode: 'copy' | 'cut'
+        sysChangeCount?: string | null
+      } | null
+    ) {
       this.fileClipboard = payload
     },
 

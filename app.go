@@ -540,6 +540,10 @@ func (a *App) PasteSystemFilesToDir(repoPath, destDirRelPath string) ([]string, 
 	return fs.PasteSystemFilesToDir(repoPath, destDirRelPath)
 }
 
+func (a *App) GetSystemClipboardChangeCount() string {
+	return fs.GetSystemClipboardChangeCount()
+}
+
 func (a *App) PickFilesToImport(repoPath, destDirRelPath string) ([]string, error) {
 	paths, err := wailsruntime.OpenMultipleFilesDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
 		Title: "选择要复制到当前目录的文件",

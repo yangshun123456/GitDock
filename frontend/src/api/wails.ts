@@ -561,6 +561,9 @@ export const importExternalPaths = (repoPath: string, destDirRelPath: string, ab
 export const pasteSystemFilesToDir = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
   AppBindings.PasteSystemFilesToDir(repoPath, destDirRelPath)
 
+export const getSystemClipboardChangeCount = (): Promise<string> =>
+  AppBindings.GetSystemClipboardChangeCount()
+
 export const pickFilesToImport = (repoPath: string, destDirRelPath: string): Promise<string[]> =>
   AppBindings.PickFilesToImport(repoPath, destDirRelPath)
 
