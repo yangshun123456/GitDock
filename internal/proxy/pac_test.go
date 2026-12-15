@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -356,5 +358,81 @@ func TestPACEngineInvalidScriptsAndDirectives(t *testing.T) {
 	}
 	if _, err := emptyReturnEngine.Resolve("http://example.com/", "example.com"); err == nil {
 		t.Fatalf("expected error on empty PAC return string")
+	}
+}
+
+func TestPACEnginePerResolveDNSCache(t *testing.T) {
+	script := `
+function FindProxyForURL(url, host) {
+	if (isInNet(host, "10.0.0.0", "255.0.0.0") ||
+		isInNet(host, "172.16.0.0", "255.240.0.0") ||
+		isInNet(host, "192.168.0.0", "255.255.0.0") ||
+		isInNet(host, "127.0.0.0", "255.0.0.0")) {
+		return "PROXY 127.0.0.1:7890";
+	}
+	if (isResolvable(host) && dnsResolve(host) !== "") {
+		return "PROXY 127.0.0.1:7891";
+	}
+	return "DIRECT";
+}
+`
+	engine, err := NewPACEngineFromScript(script, "")
+	if err != nil {
+		t.Fatalf("NewPACEngineFromScript failed: %v", err)
+	}
+
+	var slowCalls atomic.Int64
+	engine.dnsLookup = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		if host == "unresolvable.corp.internal" {
+			slowCalls.Add(1)
+			// 45ms per call: 6 uncached calls would take 270ms (>150ms eval timeout),
+			// whereas a single cached lookup finishes cleanly within the budget.
+			select {
+			case <-time.After(45 * time.Millisecond):
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return nil, errors.New("no such host")
+		}
+		if host == "svc.corp.internal" {
+			slowCalls.Add(1)
+			return []net.IPAddr{{IP: net.ParseIP("192.168.10.5")}}, nil
+		}
+		return nil, errors.New("unexpected host")
+	}
+
+	routes, err := engine.Resolve("https://unresolvable.corp.internal/a", "unresolvable.corp.internal")
+	if err != nil {
+		t.Fatalf("expected chained isInNet on unresolvable host to fall through without timeout, got: %v", err)
+	}
+	if len(routes) != 1 || routes[0].Type != "DIRECT" {
+		t.Fatalf("expected DIRECT fallback, got %+v", routes)
+	}
+	if got := slowCalls.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 DNS lookup for chained isInNet/isResolvable/dnsResolve calls, got %d", got)
+	}
+
+	// Resolvable host across chained isInNet calls should also invoke dnsLookup once.
+	routes, err = engine.Resolve("https://svc.corp.internal/1", "svc.corp.internal")
+	if err != nil {
+		t.Fatalf("Resolve svc.corp.internal failed: %v", err)
+	}
+	if len(routes) != 1 || routes[0] != (PACRoute{Type: "PROXY", Address: "127.0.0.1:7890"}) {
+		t.Fatalf("expected PROXY 127.0.0.1:7890, got %+v", routes)
+	}
+	if got := slowCalls.Load(); got != 2 {
+		t.Fatalf("expected cumulative DNS lookups to be 2, got %d", got)
+	}
+
+	// A separate Resolve invocation with a new URL (missing the route LRU cache) should resolve freshly.
+	routes, err = engine.Resolve("https://svc.corp.internal/2", "svc.corp.internal")
+	if err != nil {
+		t.Fatalf("Resolve svc.corp.internal/2 failed: %v", err)
+	}
+	if len(routes) != 1 || routes[0] != (PACRoute{Type: "PROXY", Address: "127.0.0.1:7890"}) {
+		t.Fatalf("expected PROXY 127.0.0.1:7890, got %+v", routes)
+	}
+	if got := slowCalls.Load(); got != 3 {
+		t.Fatalf("expected cumulative DNS lookups to be 3 on new Resolve call, got %d", got)
 	}
 }

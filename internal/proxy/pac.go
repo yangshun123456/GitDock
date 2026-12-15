@@ -44,10 +44,12 @@ type PACEngine struct {
 	sourceURL   string
 	program     *goja.Program
 	evalTimeout time.Duration
+	dnsLookup   func(ctx context.Context, host string) ([]net.IPAddr, error)
 
-	mu sync.Mutex
-	vm *goja.Runtime
-	fn goja.Callable
+	mu           sync.Mutex
+	vm           *goja.Runtime
+	fn           goja.Callable
+	evalDNSCache map[string]string
 
 	cacheMu   sync.Mutex
 	cacheMap  map[string]*list.Element
@@ -75,6 +77,7 @@ func NewPACEngineFromScript(script string, sourceURL string) (*PACEngine, error)
 		sourceURL:   sourceURL,
 		program:     program,
 		evalTimeout: defaultPACEvalTimeout,
+		dnsLookup:   (&net.Resolver{}).LookupIPAddr,
 		cacheMap:    make(map[string]*list.Element, pacLRUCapacity),
 		cacheList:   list.New(),
 		cacheCap:    pacLRUCapacity,
@@ -173,6 +176,11 @@ func (e *PACEngine) Resolve(rawURL, host string) ([]PACRoute, error) {
 		fn = e.fn
 	}
 
+	e.evalDNSCache = make(map[string]string)
+	defer func() {
+		e.evalDNSCache = nil
+	}()
+
 	val, timedOut, err := runWithTimeout(vm, e.evalTimeout, func() (goja.Value, error) {
 		return fn(goja.Undefined(), vm.ToValue(rawURL), vm.ToValue(host))
 	})
@@ -201,11 +209,13 @@ func (e *PACEngine) Resolve(rawURL, host string) ([]PACRoute, error) {
 
 func (e *PACEngine) resetVM() error {
 	vm := goja.New()
-	registerPACHelpers(vm)
+	registerPACHelpers(vm, e)
 
+	e.evalDNSCache = make(map[string]string)
 	_, timedOut, err := runWithTimeout(vm, e.evalTimeout, func() (goja.Value, error) {
 		return vm.RunProgram(e.program)
 	})
+	e.evalDNSCache = nil
 	if err != nil {
 		var intErr *goja.InterruptedError
 		if timedOut || errors.As(err, &intErr) {
@@ -334,7 +344,7 @@ func parsePACResult(raw string) ([]PACRoute, error) {
 	return routes, nil
 }
 
-func registerPACHelpers(vm *goja.Runtime) {
+func registerPACHelpers(vm *goja.Runtime, engine *PACEngine) {
 	_ = vm.Set("isPlainHostName", func(call goja.FunctionCall) goja.Value {
 		host := pacArgString(call, 0)
 		return vm.ToValue(!strings.Contains(host, "."))
@@ -363,19 +373,19 @@ func registerPACHelpers(vm *goja.Runtime) {
 
 	_ = vm.Set("isResolvable", func(call goja.FunctionCall) goja.Value {
 		host := pacArgString(call, 0)
-		return vm.ToValue(pacDNSResolve(host) != "")
+		return vm.ToValue(engine.pacDNSResolve(host) != "")
 	})
 
 	_ = vm.Set("dnsResolve", func(call goja.FunctionCall) goja.Value {
 		host := pacArgString(call, 0)
-		return vm.ToValue(pacDNSResolve(host))
+		return vm.ToValue(engine.pacDNSResolve(host))
 	})
 
 	_ = vm.Set("isInNet", func(call goja.FunctionCall) goja.Value {
 		host := pacArgString(call, 0)
 		pattern := pacArgString(call, 1)
 		mask := pacArgString(call, 2)
-		return vm.ToValue(pacIsInNet(host, pattern, mask))
+		return vm.ToValue(engine.pacIsInNet(host, pattern, mask))
 	})
 
 	_ = vm.Set("myIpAddress", func(call goja.FunctionCall) goja.Value {
@@ -425,7 +435,7 @@ func trimHostBrackets(host string) string {
 	return host
 }
 
-func pacDNSResolve(host string) string {
+func (e *PACEngine) pacDNSResolve(host string) string {
 	h := trimHostBrackets(host)
 	if h == "" {
 		return ""
@@ -434,23 +444,41 @@ func pacDNSResolve(host string) string {
 		return ip.String()
 	}
 
+	cacheKey := strings.ToLower(h)
+	if e != nil && e.evalDNSCache != nil {
+		if cached, ok := e.evalDNSCache[cacheKey]; ok {
+			return cached
+		}
+	}
+
+	lookup := (&net.Resolver{}).LookupIPAddr
+	if e != nil && e.dnsLookup != nil {
+		lookup = e.dnsLookup
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), pacDNSTimeout)
 	defer cancel()
 
-	addrs, err := (&net.Resolver{}).LookupIPAddr(ctx, h)
-	if err != nil || len(addrs) == 0 {
-		return ""
-	}
-	for _, a := range addrs {
-		if ip4 := a.IP.To4(); ip4 != nil {
-			return ip4.String()
+	resolved := ""
+	addrs, err := lookup(ctx, h)
+	if err == nil && len(addrs) > 0 {
+		resolved = addrs[0].IP.String()
+		for _, a := range addrs {
+			if ip4 := a.IP.To4(); ip4 != nil {
+				resolved = ip4.String()
+				break
+			}
 		}
 	}
-	return addrs[0].IP.String()
+
+	if e != nil && e.evalDNSCache != nil {
+		e.evalDNSCache[cacheKey] = resolved
+	}
+	return resolved
 }
 
-func pacIsInNet(host, pattern, mask string) bool {
-	resolved := pacDNSResolve(host)
+func (e *PACEngine) pacIsInNet(host, pattern, mask string) bool {
+	resolved := e.pacDNSResolve(host)
 	if resolved == "" {
 		return false
 	}
