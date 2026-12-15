@@ -554,6 +554,9 @@ function syncOrCreateCmEditor(resetScroll = false) {
     destroyCmEditor()
     return
   }
+  if (!showCmViewer.value) {
+    return
+  }
   const { doc, lang } = cmPayload.value
   if (!cmView) {
     cmView = new EditorView({
@@ -600,7 +603,11 @@ watch(
       return
     }
     if (id !== prevId) {
-      void nextTick(() => syncOrCreateCmEditor(true))
+      void nextTick(() => {
+        if (showCmViewer.value) {
+          syncOrCreateCmEditor(true)
+        }
+      })
     }
   }
 )
@@ -614,7 +621,8 @@ watch(
     }
     if (visible) {
       await nextTick()
-      syncOrCreateCmEditor(prev && !prev[3])
+      if (!showCmViewer.value) return
+      syncOrCreateCmEditor(Boolean(prev && !prev[3]))
       cmView?.requestMeasure()
     }
   },

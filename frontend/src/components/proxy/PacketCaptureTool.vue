@@ -74,8 +74,8 @@ function showToast(type: 'success' | 'info' | 'warning' | 'error', message: stri
 
 // Resizable pane dimensions
 const workbenchRef = ref<HTMLElement | null>(null)
-const leftWidth = ref(208)
-const rightWidth = ref(460)
+const leftWidth = ref(196)
+const rightWidth = ref(440)
 let activeDrag: { kind: 'left' | 'right'; startX: number; startWidth: number } | null = null
 
 function startResize(kind: 'left' | 'right', ev: MouseEvent) {
@@ -183,6 +183,7 @@ const httpsModeLabel = computed(() => {
 // Lightweight virtual scrolling table
 const ROW_HEIGHT = 30
 const OVERSCAN = 8
+const tableHeaderRef = ref<HTMLElement | null>(null)
 const listContainerRef = ref<HTMLElement | null>(null)
 const scrollTop = ref(0)
 const viewportHeight = ref(420)
@@ -190,6 +191,12 @@ const followTail = ref(true)
 let listResizeObserver: ResizeObserver | null = null
 
 const totalFilteredCount = computed(() => proxy.filteredEntries.length)
+const lastFilteredTailKey = computed(() => {
+  const list = proxy.filteredEntries
+  if (list.length === 0) return ''
+  const last = list[list.length - 1]
+  return `${last.id}:${last.seq}`
+})
 const virtualStartIdx = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN))
 const virtualEndIdx = computed(() =>
   Math.min(totalFilteredCount.value, Math.ceil((scrollTop.value + viewportHeight.value) / ROW_HEIGHT) + OVERSCAN)
@@ -204,6 +211,9 @@ function onListScroll() {
   closeContextMenu()
   const el = listContainerRef.value
   if (!el) return
+  if (tableHeaderRef.value && tableHeaderRef.value.scrollLeft !== el.scrollLeft) {
+    tableHeaderRef.value.scrollLeft = el.scrollLeft
+  }
   scrollTop.value = el.scrollTop
   followTail.value = el.scrollHeight - el.scrollTop - el.clientHeight < ROW_HEIGHT * 2
 }
@@ -214,7 +224,8 @@ function syncViewportHeight() {
   }
   const totalWidth = workbenchRef.value?.clientWidth
   if (totalWidth && totalWidth > 0) {
-    const maxRight = Math.max(300, totalWidth - leftWidth.value - 268)
+    const minCenter = Math.min(490, Math.max(260, totalWidth - leftWidth.value - 308))
+    const maxRight = Math.max(300, totalWidth - leftWidth.value - minCenter - 8)
     if (rightWidth.value > maxRight) {
       rightWidth.value = maxRight
     }
@@ -222,8 +233,8 @@ function syncViewportHeight() {
 }
 
 watch(
-  () => proxy.filteredEntries.length,
-  async (nextLen, prevLen) => {
+  [() => proxy.filteredEntries.length, lastFilteredTailKey],
+  async ([nextLen, nextTailKey], [prevLen, prevTailKey]) => {
     await nextTick()
     const el = listContainerRef.value
     if (!el) return
@@ -231,7 +242,12 @@ watch(
     if (el.scrollTop > maxScroll) {
       el.scrollTop = maxScroll
       scrollTop.value = maxScroll
-    } else if (proxy.status.running && followTail.value && nextLen > (prevLen || 0)) {
+    } else if (
+      proxy.status.running &&
+      followTail.value &&
+      nextLen > 0 &&
+      (nextLen > (prevLen || 0) || nextTailKey !== prevTailKey)
+    ) {
       el.scrollTop = maxScroll
       scrollTop.value = maxScroll
     }
@@ -394,7 +410,11 @@ async function onSelectThrottlePreset(ev: Event) {
       enabled: false,
       preset: 'none'
     })
-    showToast('info', '已关闭弱网限速')
+    if (proxy.errorMessage) {
+      showToast('error', `关闭限速失败：${proxy.errorMessage}`, 3500)
+    } else {
+      showToast('info', '已关闭弱网限速')
+    }
     return
   }
   if (val === 'custom') {
@@ -403,7 +423,11 @@ async function onSelectThrottlePreset(ev: Event) {
       enabled: true,
       preset: 'custom'
     })
-    openCertSettings('throttle')
+    if (proxy.errorMessage) {
+      showToast('error', `切换限速失败：${proxy.errorMessage}`, 3500)
+    } else {
+      openCertSettings('throttle')
+    }
     return
   }
   await proxy.updateThrottle({
@@ -411,7 +435,11 @@ async function onSelectThrottlePreset(ev: Event) {
     enabled: true,
     preset: val
   })
-  showToast('info', `已启用限速预设：${val.toUpperCase()}`)
+  if (proxy.errorMessage) {
+    showToast('error', `启用限速失败：${proxy.errorMessage}`, 3500)
+  } else {
+    showToast('info', `已启用限速预设：${val.toUpperCase()}`)
+  }
 }
 
 async function toggleRuleGroup(groupId: string) {
@@ -1150,26 +1178,29 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
           </div>
         </div>
 
-        <!-- Sticky Table Header -->
+        <!-- Sticky Table Header (scrollLeft synced with virtual list container) -->
         <div
-          class="h-7 px-2 border-b flex items-center gap-1.5 text-[11px] font-semibold shrink-0 select-none"
+          ref="tableHeaderRef"
+          class="border-b shrink-0 overflow-hidden select-none"
           style="background: var(--gk-toolbar); border-color: var(--gk-border); color: var(--gk-dim);"
         >
-          <span class="w-10 shrink-0 text-right pr-1">#</span>
-          <span class="w-[54px] shrink-0">方法</span>
-          <span class="w-[46px] shrink-0">状态</span>
-          <span class="w-[26%] min-w-[100px] shrink-0">域名</span>
-          <span class="flex-1 min-w-[110px]">路径</span>
-          <span class="w-[56px] shrink-0">类型</span>
-          <span class="w-[60px] shrink-0 text-right">大小</span>
-          <span class="w-[58px] shrink-0 text-right">耗时</span>
+          <div class="h-7 px-2 flex items-center gap-1 text-[11px] font-semibold min-w-[490px]">
+            <span class="w-9 shrink-0 text-right pr-1">#</span>
+            <span class="w-[48px] shrink-0">方法</span>
+            <span class="w-[40px] shrink-0">状态</span>
+            <span class="flex-[0.85] min-w-[76px]">域名</span>
+            <span class="flex-[1.35] min-w-[90px]">路径</span>
+            <span class="w-[48px] shrink-0">类型</span>
+            <span class="w-[54px] shrink-0 text-right">大小</span>
+            <span class="w-[50px] shrink-0 text-right">耗时</span>
+          </div>
         </div>
 
         <!-- Virtual Scrolling List Container -->
         <div
           ref="listContainerRef"
           tabindex="0"
-          class="flex-1 min-h-0 overflow-y-auto overflow-x-hidden focus:outline-none relative"
+          class="flex-1 min-h-0 overflow-auto focus:outline-none relative"
           @scroll="onListScroll"
           @keydown="handleListKeyDown"
         >
@@ -1230,12 +1261,12 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
           </div>
 
           <!-- Virtual Slice Spacer + Rows -->
-          <div v-else class="w-full">
+          <div v-else class="w-full min-w-[490px]">
             <div :style="{ height: `${topSpacerHeight}px` }" />
             <div
               v-for="entry in visibleRows"
               :key="entry.id"
-              class="px-2 border-b flex items-center gap-1.5 text-[11.5px] cursor-pointer select-none hover:bg-[var(--gk-hover)] transition-colors"
+              class="px-2 border-b flex items-center gap-1 text-[11.5px] cursor-pointer select-none hover:bg-[var(--gk-hover)] transition-colors"
               :style="{
                 height: `${ROW_HEIGHT}px`,
                 borderColor: 'var(--gk-divider)',
@@ -1246,13 +1277,13 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
               @contextmenu.prevent="openContextMenu($event, entry)"
             >
               <!-- # Seq -->
-              <span class="w-10 shrink-0 text-right pr-1 font-mono-code text-[10.5px]" style="color: var(--gk-dim);">
+              <span class="w-9 shrink-0 text-right pr-1 font-mono-code text-[10.5px]" style="color: var(--gk-dim);">
                 {{ entry.seq }}
               </span>
 
               <!-- Method -->
               <span
-                class="w-[54px] shrink-0 font-mono-code text-[11px] font-bold uppercase truncate"
+                class="w-[48px] shrink-0 font-mono-code text-[11px] font-bold uppercase truncate"
                 :style="{ color: rowMethodColor(entry.method) }"
               >
                 {{ entry.method }}
@@ -1260,14 +1291,14 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
 
               <!-- Status -->
               <span
-                class="w-[46px] shrink-0 font-mono-code text-[11px] font-semibold"
+                class="w-[40px] shrink-0 font-mono-code text-[11px] font-semibold"
                 :style="{ color: rowStatusColor(entry) }"
               >
                 {{ entry.hasError || entry.status === 0 ? 'ERR' : entry.status }}
               </span>
 
               <!-- Host + Matched Rule Dot + Badges -->
-              <div class="w-[26%] min-w-[100px] shrink-0 flex items-center gap-1 overflow-hidden">
+              <div class="flex-[0.85] min-w-[76px] flex items-center gap-1 overflow-hidden">
                 <span
                   v-if="entry.matchedRules && entry.matchedRules.length > 0"
                   class="w-1.5 h-1.5 rounded-full shrink-0"
@@ -1306,7 +1337,7 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
 
               <!-- Path -->
               <span
-                class="flex-1 min-w-[110px] overflow-hidden font-mono-code truncate"
+                class="flex-[1.35] min-w-[90px] overflow-hidden font-mono-code truncate"
                 :style="{ color: entry.hasError ? 'var(--gk-red)' : 'var(--gk-muted)' }"
                 :title="entry.url"
               >
@@ -1314,17 +1345,17 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
               </span>
 
               <!-- Content Type -->
-              <span class="w-[56px] shrink-0 font-mono-code text-[10.5px] truncate" style="color: var(--gk-dim);">
+              <span class="w-[48px] shrink-0 font-mono-code text-[10.5px] truncate" style="color: var(--gk-dim);">
                 {{ shortContentType(entry) }}
               </span>
 
               <!-- Size -->
-              <span class="w-[60px] shrink-0 text-right font-mono-code text-[10.5px]" style="color: var(--gk-muted);">
+              <span class="w-[54px] shrink-0 text-right font-mono-code text-[10.5px]" style="color: var(--gk-muted);">
                 {{ formatBytes(entry.resSize || entry.reqSize) }}
               </span>
 
               <!-- Duration -->
-              <span class="w-[58px] shrink-0 text-right font-mono-code text-[10.5px]" style="color: var(--gk-dim);">
+              <span class="w-[50px] shrink-0 text-right font-mono-code text-[10.5px]" style="color: var(--gk-dim);">
                 {{ entry.durationMs }}ms
               </span>
             </div>
