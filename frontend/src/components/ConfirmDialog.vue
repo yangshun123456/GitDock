@@ -1,5 +1,7 @@
 <script setup lang="ts">
-defineProps<{
+import { onBeforeUnmount, onMounted } from 'vue'
+
+const props = defineProps<{
   open: boolean
   title: string
   message: string
@@ -12,6 +14,23 @@ const emit = defineEmits<{
   (e: 'confirm'): void
   (e: 'cancel'): void
 }>()
+
+function onKeydown(e: KeyboardEvent) {
+  if (!props.open) return
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    e.stopPropagation()
+    emit('cancel')
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown, true)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown, true)
+})
 </script>
 
 <template>

@@ -95,8 +95,8 @@ body,
 }
 
 .gk-shell ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
 }
 
 .gk-shell ::-webkit-scrollbar-track {
@@ -104,10 +104,14 @@ body,
 }
 
 .gk-shell ::-webkit-scrollbar-thumb {
-  background: rgba(139, 148, 166, 0.28);
-  border-radius: 3px;
+  background: rgba(139, 148, 166, 0.34);
+  border-radius: 4px;
 }
 
 .gk-shell ::-webkit-scrollbar-thumb:hover {
-  background: rgba(139, 148, 166, 0.48);
+  background: rgba(139, 148, 166, 0.56);
+}
+
+.gk-shell ::-webkit-scrollbar-corner {
+  background: transparent;
 }

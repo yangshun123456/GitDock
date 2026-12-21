@@ -57,6 +57,7 @@ export interface RepoTabState {
   fileViewTab: 'diff' | 'file'
   fileEditing: boolean
   diffStyle: 'inline' | 'split'
+  diffFullContext: boolean
   diffResult: FileDiffResult | null
   openCodeFiles: string[]
   activeCodeFile: string | null
@@ -75,8 +76,22 @@ export interface RepoTabState {
   searchQuery: string
   showHiddenFiles: boolean
   selectedTreePath: string | null
+  selectedTreePaths: string[]
+  treeSelectionAnchor: string | null
   lastPathSource: 'tree' | 'editor'
   lastSwitchMs: number
+}
+
+export interface FileClipboardEntry {
+  relPath: string
+  isDir: boolean
+}
+
+export interface FileClipboardState {
+  repoPath: string
+  entries: FileClipboardEntry[]
+  mode: 'copy' | 'cut'
+  sysChangeCount?: string | null
 }
 
 function createEmptyTabState(repoPath: string): RepoTabState {
@@ -101,6 +116,7 @@ function createEmptyTabState(repoPath: string): RepoTabState {
     fileViewTab: 'diff',
     fileEditing: false,
     diffStyle: 'inline',
+    diffFullContext: true,
     diffResult: null,
     openCodeFiles: [],
     activeCodeFile: null,
@@ -119,6 +135,8 @@ function createEmptyTabState(repoPath: string): RepoTabState {
     searchQuery: '',
     showHiddenFiles: true,
     selectedTreePath: null,
+    selectedTreePaths: [],
+    treeSelectionAnchor: null,
     lastPathSource: 'editor',
     lastSwitchMs: 0
   }
@@ -163,13 +181,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     lastAutoFetchAt: {} as Record<string, number>,
     fileTreeRevision: 0,
     pendingTreeLocate: null as { repoPath: string; relPath: string; token: number } | null,
-    fileClipboard: null as {
-      repoPath: string
-      relPath: string
-      isDir: boolean
-      mode: 'copy' | 'cut'
-      sysChangeCount?: string | null
-    } | null,
+    fileClipboard: null as FileClipboardState | null,
     gitLogs: [] as GitCommandLogEntry[],
     gitLogOpen: false
   }),
@@ -924,18 +936,41 @@ export const useWorkspaceStore = defineStore('workspace', {
     async reloadCurrentDiff(tab: RepoTabState) {
       if (!tab.openedFile) return
       try {
-        tab.diffResult = await api.getDiff(
+        const contextLines = tab.diffFullContext ? 999999 : 3
+        let res = await api.getDiff(
           tab.repoPath,
           tab.openedFile,
           tab.openedDiffMode,
-          tab.openedDiffCommitHash
+          tab.openedDiffCommitHash,
+          contextLines
         )
+        // If full-file context exceeds the 2MB diff limit, gracefully fall back to compact 3-line context.
+        if (tab.diffFullContext && res?.tooLarge) {
+          res = await api.getDiff(
+            tab.repoPath,
+            tab.openedFile,
+            tab.openedDiffMode,
+            tab.openedDiffCommitHash,
+            3
+          )
+        }
+        tab.diffResult = res
       } catch {
         tab.diffResult = null
       }
     },
 
-    async openCodeTab(filePath: string) {
+    async setDiffFullContext(full: boolean) {
+      const tab = this.activeTab
+      if (!tab) return
+      if (tab.diffFullContext === full) return
+      tab.diffFullContext = full
+      if (tab.openedFile) {
+        await this.reloadCurrentDiff(tab)
+      }
+    },
+
+    async openCodeTab(filePath: string, opts?: { preserveTreeFocus?: boolean }) {
       const tab = this.activeTab
       if (!tab) return
       try {
@@ -949,7 +984,9 @@ export const useWorkspaceStore = defineStore('workspace', {
         tab.activeCodeFile = filePath
         tab.activeView = 'code'
         tab.lastNonTerminalView = 'code'
-        tab.lastPathSource = 'editor'
+        if (!opts?.preserveTreeFocus) {
+          tab.lastPathSource = 'editor'
+        }
         this.leftTab = 'files'
       } catch (err) {
         this.showNotice({
@@ -966,12 +1003,33 @@ export const useWorkspaceStore = defineStore('workspace', {
       tab.activeView = 'code'
       tab.lastNonTerminalView = 'code'
       tab.lastPathSource = 'editor'
+      if (!(filePath in tab.loadedFiles) && !(filePath in tab.dirtyFiles) && !isExternalFileKey(filePath)) {
+        void this.openCodeTab(filePath)
+      }
     },
 
     selectTreePath(relPath: string | null) {
       const tab = this.activeTab
       if (!tab) return
       tab.selectedTreePath = relPath
+      tab.selectedTreePaths = relPath ? [relPath] : []
+      tab.treeSelectionAnchor = relPath || null
+      tab.lastPathSource = 'tree'
+    },
+
+    setTreeSelection(paths: string[], focusedPath: string | null, anchorPath?: string | null) {
+      const tab = this.activeTab
+      if (!tab) return
+      const unique: string[] = []
+      const seen = new Set<string>()
+      for (const p of paths) {
+        if (!p || seen.has(p)) continue
+        seen.add(p)
+        unique.push(p)
+      }
+      tab.selectedTreePaths = unique
+      tab.selectedTreePath = focusedPath !== null ? focusedPath : unique[unique.length - 1] ?? null
+      tab.treeSelectionAnchor = anchorPath !== undefined ? anchorPath : tab.selectedTreePath || null
       tab.lastPathSource = 'tree'
     },
 
@@ -1039,6 +1097,8 @@ export const useWorkspaceStore = defineStore('workspace', {
         tab.showHiddenFiles = true
       }
       tab.selectedTreePath = normalized
+      tab.selectedTreePaths = [normalized]
+      tab.treeSelectionAnchor = normalized
       tab.lastPathSource = 'tree'
       this.pendingTreeLocate = {
         repoPath: tab.repoPath,
@@ -1191,15 +1251,11 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.fileTreeRevision++
     },
 
-    setFileClipboard(
-      payload: {
-        repoPath: string
-        relPath: string
-        isDir: boolean
-        mode: 'copy' | 'cut'
-        sysChangeCount?: string | null
-      } | null
-    ) {
+    setFileClipboard(payload: FileClipboardState | null) {
+      if (!payload || payload.entries.length === 0) {
+        this.fileClipboard = null
+        return
+      }
       this.fileClipboard = payload
     },
 
@@ -1326,11 +1382,16 @@ export const useWorkspaceStore = defineStore('workspace', {
       for (const k of Object.keys(tab.loadedFiles)) {
         if (isAffected(k)) delete tab.loadedFiles[k]
       }
-      if (this.fileClipboard && this.fileClipboard.repoPath === tab.repoPath && isAffected(this.fileClipboard.relPath)) {
-        this.fileClipboard = null
+      if (this.fileClipboard && this.fileClipboard.repoPath === tab.repoPath) {
+        const remaining = this.fileClipboard.entries.filter((e) => !isAffected(e.relPath))
+        this.fileClipboard = remaining.length > 0 ? { ...this.fileClipboard, entries: remaining } : null
       }
+      tab.selectedTreePaths = tab.selectedTreePaths.filter((p) => !isAffected(p))
       if (tab.selectedTreePath && isAffected(tab.selectedTreePath)) {
-        tab.selectedTreePath = null
+        tab.selectedTreePath = tab.selectedTreePaths[tab.selectedTreePaths.length - 1] ?? null
+      }
+      if (tab.treeSelectionAnchor && isAffected(tab.treeSelectionAnchor)) {
+        tab.treeSelectionAnchor = tab.selectedTreePath || null
       }
     },
 
@@ -1348,8 +1409,23 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (tab.activeCodeFile) {
         tab.activeCodeFile = remap(tab.activeCodeFile)
       }
+      if (tab.selectedTreePaths.length > 0) {
+        tab.selectedTreePaths = tab.selectedTreePaths.map(remap)
+      }
       if (tab.selectedTreePath) {
         tab.selectedTreePath = remap(tab.selectedTreePath)
+      }
+      if (tab.treeSelectionAnchor) {
+        tab.treeSelectionAnchor = remap(tab.treeSelectionAnchor)
+      }
+      if (this.fileClipboard && this.fileClipboard.repoPath === tab.repoPath) {
+        this.fileClipboard = {
+          ...this.fileClipboard,
+          entries: this.fileClipboard.entries.map((e) => ({
+            ...e,
+            relPath: remap(e.relPath)
+          }))
+        }
       }
       const nextDirty: Record<string, string> = {}
       for (const [k, v] of Object.entries(tab.dirtyFiles)) {

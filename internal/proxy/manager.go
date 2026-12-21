@@ -765,6 +765,31 @@ func (m *Manager) RegenerateCert() (CertStatus, error) {
 	return m.ca.Status(), nil
 }
 
+// ListRunningApps returns currently running desktop apps and common dev CLI tools for app-based capture selection.
+func (m *Manager) ListRunningApps() []string {
+	return ListRunningApps()
+}
+
+// UpdateAppFilter updates which applications are captured/decrypted and persists the selection.
+func (m *Manager) UpdateAppFilter(mode string, apps []string) error {
+	m.opMu.Lock()
+	cfg := m.getConfigCopy()
+	if mode == AppFilterModeSelectedOnly {
+		cfg.AppFilterMode = AppFilterModeSelectedOnly
+	} else {
+		cfg.AppFilterMode = AppFilterModeAll
+	}
+	cfg.SelectedApps = cloneStringsNonNil(apps)
+	runtimeCfg, err := m.persistConfigPreservingLANLocked(cfg)
+	if err != nil {
+		m.opMu.Unlock()
+		return err
+	}
+	m.applyRuntimeConfigLocked(runtimeCfg)
+	m.opMu.Unlock()
+	return nil
+}
+
 // GetLanAddresses returns sorted local IPv4 LAN addresses suitable for mobile device pairing.
 func (m *Manager) GetLanAddresses() []string {
 	return ListLanIPv4s()
@@ -961,6 +986,7 @@ func cloneProxyConfig(cfg ProxyConfig) ProxyConfig {
 	cp.HttpsWhitelist = cloneStringsNonNil(cfg.HttpsWhitelist)
 	cp.IgnoreUpstreamTLSHosts = cloneStringsNonNil(cfg.IgnoreUpstreamTLSHosts)
 	cp.Throttle.MatchDomains = cloneStringsNonNil(cfg.Throttle.MatchDomains)
+	cp.SelectedApps = cloneStringsNonNil(cfg.SelectedApps)
 	cp.RuleGroups = cloneRuleGroups(cfg.RuleGroups)
 	return cp
 }

@@ -16,6 +16,7 @@ import { useWorkspaceStore } from '../stores/workspace'
 import { useTerminalStore } from '../stores/terminal'
 import { modKeyLabel } from '../utils/platform'
 import { getFileIconSpec } from '../utils/fileIcons'
+import { resolveGitChangeVisual, type GitStatusVisual } from '../utils/gitStatusColor'
 import { getExternalFilePath, isExternalFileKey } from '../utils/externalFile'
 import { extractMarkdownImagePaths, renderMarkdownHtml } from '../utils/markdown'
 import { cmChineseSearchExtension } from '../utils/cmChineseSearch'
@@ -49,6 +50,8 @@ const mod = computed(() => modKeyLabel(ws.envInfo?.os))
 
 const editorMount = ref<HTMLElement | null>(null)
 let cmView: EditorView | null = null
+let editorResizeObserver: ResizeObserver | null = null
+let editorMeasureRaf: number | null = null
 const langCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const editableCompartment = new Compartment()
@@ -490,6 +493,22 @@ const hasGitChange = computed(() => {
   return snap.value.changes.some((c) => c.path === currentFile.value)
 })
 
+const gitFileVisualMap = computed(() => {
+  const map = new Map<string, GitStatusVisual>()
+  for (const c of snap.value?.changes || []) {
+    const visual = resolveGitChangeVisual(c)
+    if (visual) {
+      map.set(c.path, visual)
+    }
+  }
+  return map
+})
+
+function tabGitVisual(fp: string): GitStatusVisual | null {
+  if (!fp || isExternalFileKey(fp)) return null
+  return gitFileVisualMap.value.get(fp) || null
+}
+
 // Preview state for Markdown (.md/.markdown) and Images (PNG/JPG/GIF/WebP/ICO/SVG)
 const previewModes = reactive<Record<string, 'preview' | 'split' | 'code'>>({})
 const imageZoomMode = ref<'fit' | number>('fit')
@@ -759,12 +778,36 @@ async function handleRunPackageScript(script: PackageScriptEntry, pkgManager: Pa
   }
 }
 
-function createEditor() {
-  if (!editorMount.value) return
+function destroyEditor() {
+  if (editorMeasureRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(editorMeasureRaf)
+    editorMeasureRaf = null
+  }
   if (cmView) {
     cmView.destroy()
     cmView = null
   }
+}
+
+function scheduleEditorMeasure() {
+  if (!cmView) return
+  cmView.requestMeasure()
+  if (typeof requestAnimationFrame === 'function') {
+    if (editorMeasureRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(editorMeasureRaf)
+    }
+    editorMeasureRaf = requestAnimationFrame(() => {
+      editorMeasureRaf = null
+      cmView?.requestMeasure()
+    })
+  }
+}
+
+function createEditor() {
+  const mountEl = editorMount.value
+  if (!mountEl) return
+  destroyEditor()
+  mountEl.replaceChildren()
   const state = EditorState.create({
     doc: editorText.value,
     extensions: [
@@ -797,13 +840,70 @@ function createEditor() {
       })
     ]
   })
-  cmView = new EditorView({ state, parent: editorMount.value })
+  cmView = new EditorView({ state, parent: mountEl })
+  scheduleEditorMeasure()
 }
 
-onMounted(() => {
-  if (isCodeView.value && currentFile.value) {
-    createEditor()
+function syncEditorInstance() {
+  const mountEl = editorMount.value
+  if (!mountEl || !isCodeView.value || !currentFile.value) {
+    destroyEditor()
+    return
   }
+  if (!showCodeEditor.value) {
+    if (cmView && cmView.dom.parentElement !== mountEl) {
+      destroyEditor()
+    }
+    return
+  }
+  if (!cmView || cmView.dom.parentElement !== mountEl) {
+    createEditor()
+  } else {
+    cmView.dispatch({
+      effects: [
+        scriptGutterCompartment.reconfigure(buildScriptGutterExtension()),
+        langCompartment.reconfigure(resolveLanguageExt(currentDisplayPath.value)),
+        editableCompartment.reconfigure(EditorView.editable.of(isEditableFile.value))
+      ]
+    })
+    const currentDoc = cmView.state.doc.toString()
+    if (currentDoc !== editorText.value) {
+      ignoreDocUpdate = true
+      cmView.dispatch({
+        changes: { from: 0, to: currentDoc.length, insert: editorText.value }
+      })
+      ignoreDocUpdate = false
+    }
+    scheduleEditorMeasure()
+  }
+  applyPendingCodeJump()
+}
+
+watch(
+  editorMount,
+  (mountEl) => {
+    editorResizeObserver?.disconnect()
+    editorResizeObserver = null
+    if (!mountEl) {
+      destroyEditor()
+      return
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      editorResizeObserver = new ResizeObserver((entries) => {
+        const rect = entries[0]?.contentRect
+        if (rect && rect.width > 0 && rect.height > 0) {
+          cmView?.requestMeasure()
+        }
+      })
+      editorResizeObserver.observe(mountEl)
+    }
+    syncEditorInstance()
+  },
+  { flush: 'post' }
+)
+
+onMounted(() => {
+  syncEditorInstance()
   window.addEventListener('click', closeTabMenu)
   window.addEventListener('keydown', onTabMenuKeydown)
   window.addEventListener('resize', closeTabMenu)
@@ -814,38 +914,22 @@ onBeforeUnmount(() => {
     clearTimeout(flashLineTimer)
     flashLineTimer = null
   }
+  if (syncingSplitRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(syncingSplitRaf)
+    syncingSplitRaf = null
+  }
+  editorResizeObserver?.disconnect()
+  editorResizeObserver = null
   window.removeEventListener('click', closeTabMenu)
   window.removeEventListener('keydown', onTabMenuKeydown)
   window.removeEventListener('resize', closeTabMenu)
-  cmView?.destroy()
-  cmView = null
+  destroyEditor()
 })
 
 watch(
   () => [ws.activeRepoPath, isCodeView.value, currentFile.value, loadedMeta.value, showCodeEditor.value],
   () => {
-    if (!isCodeView.value || !currentFile.value || !showCodeEditor.value) return
-    if (!cmView && editorMount.value) {
-      createEditor()
-    } else if (cmView) {
-      cmView.dispatch({
-        effects: [
-          scriptGutterCompartment.reconfigure(buildScriptGutterExtension()),
-          langCompartment.reconfigure(resolveLanguageExt(currentDisplayPath.value)),
-          editableCompartment.reconfigure(EditorView.editable.of(isEditableFile.value))
-        ]
-      })
-      const currentDoc = cmView.state.doc.toString()
-      if (currentDoc !== editorText.value) {
-        ignoreDocUpdate = true
-        cmView.dispatch({
-          changes: { from: 0, to: currentDoc.length, insert: editorText.value }
-        })
-        ignoreDocUpdate = false
-      }
-      cmView.requestMeasure()
-    }
-    applyPendingCodeJump()
+    syncEditorInstance()
   },
   { flush: 'post' }
 )
@@ -861,7 +945,7 @@ watch(
 watch(
   () => editorText.value,
   (val) => {
-    if (!cmView || !isCodeView.value) return
+    if (!cmView || !isCodeView.value || !editorMount.value || cmView.dom.parentElement !== editorMount.value) return
     const cur = cmView.state.doc.toString()
     if (cur !== val) {
       ignoreDocUpdate = true
@@ -907,6 +991,90 @@ interface SplitPair {
   left: DiffLine | null
   right: DiffLine | null
 }
+
+const inlineDiffScrollRef = ref<HTMLElement | null>(null)
+const splitLeftScrollRef = ref<HTMLElement | null>(null)
+const splitRightScrollRef = ref<HTMLElement | null>(null)
+let syncingSplitSource: 'left' | 'right' | null = null
+let syncingSplitRaf: number | null = null
+
+function syncSplitScroll(source: 'left' | 'right') {
+  const from = source === 'left' ? splitLeftScrollRef.value : splitRightScrollRef.value
+  const to = source === 'left' ? splitRightScrollRef.value : splitLeftScrollRef.value
+  if (!from || !to) return
+  if (syncingSplitSource && syncingSplitSource !== source) return
+  syncingSplitSource = source
+  if (Math.abs(to.scrollTop - from.scrollTop) > 0.5) {
+    to.scrollTop = from.scrollTop
+  }
+  const maxTargetLeft = Math.max(0, to.scrollWidth - to.clientWidth)
+  const targetLeft = Math.min(from.scrollLeft, maxTargetLeft)
+  if (Math.abs(to.scrollLeft - targetLeft) > 0.5) {
+    to.scrollLeft = targetLeft
+  }
+  if (syncingSplitRaf !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(syncingSplitRaf)
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    syncingSplitRaf = requestAnimationFrame(() => {
+      syncingSplitSource = null
+      syncingSplitRaf = null
+    })
+  } else {
+    syncingSplitSource = null
+  }
+}
+
+const splitDiffHunks = computed(() =>
+  (tab.value?.diffResult?.hunks || []).map((hunk) => ({
+    header: hunk.header,
+    pairs: buildSplitRows(hunk.lines)
+  }))
+)
+
+function scrollDiffToFirstChange() {
+  if (isCodeView.value || !tab.value?.diffResult || tab.value.diffResult.hunks.length === 0) return
+  const full = tab.value.diffFullContext
+  if (tab.value.diffStyle === 'inline') {
+    const el = inlineDiffScrollRef.value
+    if (!el) return
+    if (!full) {
+      el.scrollTop = 0
+      el.scrollLeft = 0
+      return
+    }
+    const first = el.querySelector<HTMLElement>('[data-diff-changed="true"]')
+    el.scrollTop = first ? Math.max(0, first.offsetTop - 96) : 0
+    el.scrollLeft = 0
+    return
+  }
+  const left = splitLeftScrollRef.value
+  const right = splitRightScrollRef.value
+  if (!left || !right) return
+  if (!full) {
+    left.scrollTop = 0
+    right.scrollTop = 0
+    left.scrollLeft = 0
+    right.scrollLeft = 0
+    return
+  }
+  const first =
+    right.querySelector<HTMLElement>('[data-diff-changed="true"]') ||
+    left.querySelector<HTMLElement>('[data-diff-changed="true"]')
+  const nextTop = first ? Math.max(0, first.offsetTop - 96) : 0
+  left.scrollTop = nextTop
+  right.scrollTop = nextTop
+  left.scrollLeft = 0
+  right.scrollLeft = 0
+}
+
+watch(
+  () => [isCodeView.value, tab.value?.openedFile, tab.value?.diffResult, tab.value?.diffStyle],
+  () => {
+    scrollDiffToFirstChange()
+  },
+  { flush: 'post' }
+)
 
 function buildSplitRows(lines: DiffLine[]): SplitPair[] {
   const pairs: SplitPair[] = []
@@ -1277,7 +1445,13 @@ const minimapTicks = computed(() => {
           >
             {{ getFileIconSpec(baseName(fp)).badge }}
           </span>
-          <span class="truncate max-w-[160px]">{{ baseName(fp) }}</span>
+          <span
+            class="truncate max-w-[160px]"
+            :class="tabGitVisual(fp)?.strikethrough ? 'line-through' : ''"
+            :style="tabGitVisual(fp) ? { color: tabGitVisual(fp)!.color } : undefined"
+          >
+            {{ baseName(fp) }}
+          </span>
           <span
             v-if="fp in tab.dirtyFiles"
             class="w-2 h-2 rounded-full shrink-0"
@@ -1640,6 +1814,19 @@ const minimapTicks = computed(() => {
         <div class="flex items-center gap-2 min-w-0">
           <span class="text-sm" style="color: var(--gk-amber);">✎</span>
           <span class="font-mono-code text-[13px] font-medium truncate" style="color: var(--gk-text);">{{ currentFile }}</span>
+          <button
+            type="button"
+            class="w-6 h-6 rounded flex items-center justify-center shrink-0 hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-muted);"
+            title="在左侧工程目录中定位此文件"
+            @click="ws.locateFileInTree(currentFile)"
+          >
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <circle cx="8" cy="8" r="4.5" />
+              <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+              <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+            </svg>
+          </button>
           <span
             v-if="tab.openedDiffMode === 'stash'"
             class="px-2 py-0.5 rounded text-[11px] font-mono-code shrink-0"
@@ -1685,54 +1872,84 @@ const minimapTicks = computed(() => {
           <span>在工作区编辑</span>
         </button>
 
-        <div
-          class="flex items-center p-0.5 rounded border"
-          style="background: var(--gk-inset); border-color: var(--gk-border);"
-        >
-          <button
-            type="button"
-            class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
-            :style="tab.diffStyle === 'inline' ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
-            @click="tab.diffStyle = 'inline'"
+        <div class="flex items-center gap-2">
+          <div
+            class="flex items-center p-0.5 rounded border"
+            style="background: var(--gk-inset); border-color: var(--gk-border);"
           >
-            行内对比
-          </button>
-          <button
-            type="button"
-            class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
-            :style="tab.diffStyle === 'split' ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
-            @click="tab.diffStyle = 'split'"
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
+              :style="tab.diffFullContext ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
+              title="显示整个文件上下文，可上下完整浏览全部代码"
+              @click="ws.setDiffFullContext(true)"
+            >
+              完整文件
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
+              :style="!tab.diffFullContext ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
+              title="仅显示改动前后 3 行上下文"
+              @click="ws.setDiffFullContext(false)"
+            >
+              仅看差异
+            </button>
+          </div>
+
+          <div
+            class="flex items-center p-0.5 rounded border"
+            style="background: var(--gk-inset); border-color: var(--gk-border);"
           >
-            并排对比
-          </button>
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
+              :style="tab.diffStyle === 'inline' ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
+              @click="tab.diffStyle = 'inline'"
+            >
+              行内对比
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded text-xs cursor-pointer"
+              :style="tab.diffStyle === 'split' ? 'background: var(--gk-toolbar); color: var(--gk-text);' : 'color: var(--gk-muted);'"
+              @click="tab.diffStyle = 'split'"
+            >
+              并排对比
+            </button>
+          </div>
         </div>
       </div>
 
       <!-- Diff Surface + Mini-map -->
-      <div class="flex-1 flex min-h-0 overflow-hidden">
+      <div class="flex-1 flex min-w-0 min-h-0 overflow-hidden">
+        <!-- Empty / Binary / Too-Large States -->
         <div
-          class="flex-1 overflow-auto font-mono-code"
+          v-if="tab.diffResult?.isBinary || tab.diffResult?.tooLarge"
+          class="flex-1 min-w-0 min-h-0 flex items-center justify-center p-8 text-[13px]"
+          style="color: var(--gk-muted);"
+        >
+          {{ tab.diffResult.isBinary ? '二进制文件差异不可直接文本对比' : '文件差异超过 2MB 限制，已跳过渲染' }}
+        </div>
+        <div
+          v-else-if="!tab.diffResult || tab.diffResult.hunks.length === 0"
+          class="flex-1 min-w-0 min-h-0 flex items-center justify-center p-8 text-[13px]"
+          style="color: var(--gk-muted);"
+        >
+          该文件当前无差异内容
+        </div>
+
+        <!-- Inline Diff (full vertical & horizontal scroll with full-width highlight bars) -->
+        <div
+          v-else-if="tab.diffStyle === 'inline'"
+          ref="inlineDiffScrollRef"
+          class="flex-1 min-w-0 min-h-0 overflow-auto font-mono-code"
           style="font-size: var(--code-font); line-height: var(--code-line-height);"
         >
-          <div
-            v-if="tab.diffResult?.isBinary || tab.diffResult?.tooLarge"
-            class="h-full flex items-center justify-center p-8 text-[13px]"
-            style="color: var(--gk-muted);"
-          >
-            {{ tab.diffResult.isBinary ? '二进制文件差异不可直接文本对比' : '文件差异超过 2MB 限制，已跳过渲染' }}
-          </div>
-          <div
-            v-else-if="!tab.diffResult || tab.diffResult.hunks.length === 0"
-            class="h-full flex items-center justify-center p-8 text-[13px]"
-            style="color: var(--gk-muted);"
-          >
-            该文件当前无差异内容
-          </div>
-
-          <template v-else-if="tab.diffStyle === 'inline'">
-            <div v-for="(hunk, hi) in tab.diffResult.hunks" :key="hi" class="min-w-[520px]">
+          <div class="w-max min-w-full pb-8">
+            <div v-for="(hunk, hi) in tab.diffResult.hunks" :key="hi">
               <div
-                class="px-3 py-1 border-y text-xs"
+                class="px-3 py-1 border-y text-xs whitespace-pre"
                 style="background: rgba(76,139,245,0.1); color: var(--gk-blue); border-color: var(--gk-divider);"
               >
                 {{ hunk.header }}
@@ -1740,8 +1957,10 @@ const minimapTicks = computed(() => {
               <div
                 v-for="(line, li) in hunk.lines"
                 :key="li"
-                class="flex"
+                class="flex min-w-full"
+                :data-diff-changed="line.type === 'add' || line.type === 'del' ? 'true' : undefined"
                 :style="{
+                  minHeight: 'var(--code-line-height)',
                   background:
                     line.type === 'add'
                       ? 'var(--gk-diff-add)'
@@ -1764,55 +1983,113 @@ const minimapTicks = computed(() => {
                 >
                   {{ line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ' }}
                 </span>
-                <span class="flex-1 pr-4 whitespace-pre" style="color: var(--gk-text);">{{ line.content }}</span>
+                <span class="flex-1 pr-6 whitespace-pre" style="color: var(--gk-text);">{{ line.content }}</span>
               </div>
             </div>
-          </template>
+            <button
+              v-if="!tab.diffFullContext"
+              type="button"
+              class="w-full py-2.5 text-center text-xs hover:bg-[var(--gk-hover)] cursor-pointer border-t"
+              style="color: var(--gk-teal); border-color: var(--gk-divider);"
+              @click="ws.setDiffFullContext(true)"
+            >
+              当前仅展示改动附近 3 行上下文 · 点击展开完整文件对比
+            </button>
+          </div>
+        </div>
 
-          <template v-else>
-            <div v-for="(hunk, hi) in tab.diffResult.hunks" :key="hi" class="min-w-[640px]">
-              <div
-                class="px-3 py-1 border-y text-xs"
-                style="background: rgba(76,139,245,0.1); color: var(--gk-blue); border-color: var(--gk-divider);"
-              >
-                {{ hunk.header }}
-              </div>
-              <div
-                v-for="(pair, pi) in buildSplitRows(hunk.lines)"
-                :key="pi"
-                class="grid grid-cols-2"
-                style="border-bottom: 1px solid var(--gk-divider);"
-              >
+        <!-- Split Diff (two synchronized scrollable panes with independent/synced horizontal & vertical scrollbars) -->
+        <div
+          v-else
+          class="flex-1 min-w-0 min-h-0 grid grid-cols-2 font-mono-code"
+          style="font-size: var(--code-font); line-height: var(--code-line-height);"
+        >
+          <!-- Left Pane (Old) -->
+          <div
+            ref="splitLeftScrollRef"
+            class="min-w-0 min-h-0 overflow-auto border-r"
+            style="border-color: var(--gk-border);"
+            @scroll="syncSplitScroll('left')"
+          >
+            <div class="w-max min-w-full pb-8">
+              <div v-for="(hunk, hi) in splitDiffHunks" :key="`sl-${hi}`">
                 <div
-                  class="flex border-r"
+                  class="h-7 px-3 flex items-center border-y text-xs whitespace-pre"
+                  style="background: rgba(76,139,245,0.1); color: var(--gk-blue); border-color: var(--gk-divider);"
+                >
+                  {{ hunk.header }}
+                </div>
+                <div
+                  v-for="(pair, pi) in hunk.pairs"
+                  :key="pi"
+                  class="flex min-w-full"
+                  :data-diff-changed="pair.left?.type === 'del' || pair.right?.type === 'add' ? 'true' : undefined"
                   :style="{
-                    borderColor: 'var(--gk-border)',
+                    minHeight: 'var(--code-line-height)',
+                    borderBottom: '1px solid var(--gk-divider)',
                     background: pair.left?.type === 'del' ? 'var(--gk-diff-del)' : pair.left ? 'transparent' : 'var(--gk-left)'
                   }"
                 >
                   <span class="w-10 shrink-0 text-right pr-2 select-none border-r" style="color: var(--gk-dim); border-color: var(--gk-divider);">
                     {{ pair.left?.oldLine || '' }}
                   </span>
-                  <span class="flex-1 px-2 whitespace-pre overflow-hidden text-ellipsis" style="color: var(--gk-text);">
-                    {{ pair.left?.content ?? '' }}
-                  </span>
+                  <span class="flex-1 px-2 pr-6 whitespace-pre" style="color: var(--gk-text);">{{ pair.left?.content ?? '' }}</span>
+                </div>
+              </div>
+              <button
+                v-if="!tab.diffFullContext"
+                type="button"
+                class="w-full py-2.5 text-center text-xs hover:bg-[var(--gk-hover)] cursor-pointer border-t"
+                style="color: var(--gk-teal); border-color: var(--gk-divider);"
+                @click="ws.setDiffFullContext(true)"
+              >
+                点击展开完整文件对比
+              </button>
+            </div>
+          </div>
+
+          <!-- Right Pane (New) -->
+          <div
+            ref="splitRightScrollRef"
+            class="min-w-0 min-h-0 overflow-auto"
+            @scroll="syncSplitScroll('right')"
+          >
+            <div class="w-max min-w-full pb-8">
+              <div v-for="(hunk, hi) in splitDiffHunks" :key="`sr-${hi}`">
+                <div
+                  class="h-7 px-3 flex items-center border-y text-xs whitespace-pre"
+                  style="background: rgba(76,139,245,0.1); color: var(--gk-blue); border-color: var(--gk-divider);"
+                >
+                  {{ hunk.header }}
                 </div>
                 <div
-                  class="flex"
+                  v-for="(pair, pi) in hunk.pairs"
+                  :key="pi"
+                  class="flex min-w-full"
+                  :data-diff-changed="pair.left?.type === 'del' || pair.right?.type === 'add' ? 'true' : undefined"
                   :style="{
+                    minHeight: 'var(--code-line-height)',
+                    borderBottom: '1px solid var(--gk-divider)',
                     background: pair.right?.type === 'add' ? 'var(--gk-diff-add)' : pair.right ? 'transparent' : 'var(--gk-left)'
                   }"
                 >
                   <span class="w-10 shrink-0 text-right pr-2 select-none border-r" style="color: var(--gk-dim); border-color: var(--gk-divider);">
                     {{ pair.right?.newLine || '' }}
                   </span>
-                  <span class="flex-1 px-2 whitespace-pre overflow-hidden text-ellipsis" style="color: var(--gk-text);">
-                    {{ pair.right?.content ?? '' }}
-                  </span>
+                  <span class="flex-1 px-2 pr-6 whitespace-pre" style="color: var(--gk-text);">{{ pair.right?.content ?? '' }}</span>
                 </div>
               </div>
+              <button
+                v-if="!tab.diffFullContext"
+                type="button"
+                class="w-full py-2.5 text-center text-xs hover:bg-[var(--gk-hover)] cursor-pointer border-t"
+                style="color: var(--gk-teal); border-color: var(--gk-divider);"
+                @click="ws.setDiffFullContext(true)"
+              >
+                点击展开完整文件对比
+              </button>
             </div>
-          </template>
+          </div>
         </div>
 
         <!-- Diff Mini-map Strip -->

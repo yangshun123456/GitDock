@@ -50,6 +50,8 @@ vi.mock('../api/wails', () => ({
   proxyUpdateThrottle: vi.fn(),
   proxyAddHttpsRule: vi.fn(),
   proxyAddIgnoreTLSHost: vi.fn(),
+  proxyListRunningApps: vi.fn(),
+  proxyUpdateAppFilter: vi.fn(),
   onProxyEntriesBatch: vi.fn((cb: (entries: ProxyEntrySummary[]) => void) => {
     listeners.entriesBatch = cb
     return () => {
@@ -113,6 +115,8 @@ function makeConfig(overrides: Partial<ProxyConfig> = {}): ProxyConfig {
     breakpointTimeoutSec: 60,
     maxEntries: 3000,
     maxBodyBytes: 2 * 1024 * 1024,
+    appFilterMode: 'all',
+    selectedApps: [],
     ruleGroups: [],
     ...overrides
   }

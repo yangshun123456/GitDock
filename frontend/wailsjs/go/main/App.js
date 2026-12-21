@@ -150,6 +150,10 @@ export function GetDiff(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['GetDiff'](arg1, arg2, arg3, arg4);
 }
 
+export function GetDiffWithContext(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['GetDiffWithContext'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function GetEditorCLIPath() {
   return window['go']['main']['App']['GetEditorCLIPath']();
 }
@@ -306,6 +310,10 @@ export function ProxyListEntries() {
   return window['go']['main']['App']['ProxyListEntries']();
 }
 
+export function ProxyListRunningApps() {
+  return window['go']['main']['App']['ProxyListRunningApps']();
+}
+
 export function ProxyPickLocalDir() {
   return window['go']['main']['App']['ProxyPickLocalDir']();
 }
@@ -348,6 +356,10 @@ export function ProxyStop() {
 
 export function ProxyToggleSystemProxy(arg1) {
   return window['go']['main']['App']['ProxyToggleSystemProxy'](arg1);
+}
+
+export function ProxyUpdateAppFilter(arg1, arg2) {
+  return window['go']['main']['App']['ProxyUpdateAppFilter'](arg1, arg2);
 }
 
 export function ProxyUpdateThrottle(arg1) {

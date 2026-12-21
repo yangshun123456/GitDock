@@ -18,11 +18,17 @@ export type ProxyStatusGroupFilter = 'all' | '2xx' | '3xx' | '4xx' | '5xx' | 'er
 export type ProxyContentCategoryFilter = 'all' | 'json' | 'html' | 'js' | 'css' | 'image' | 'ws' | 'other'
 
 export interface ProxyFilters {
+  app: string
   domain: string
   method: string
   statusGroup: ProxyStatusGroupFilter
   contentCategory: ProxyContentCategoryFilter
   keyword: string
+}
+
+export interface ProxyAppNode {
+  name: string
+  count: number
 }
 
 export interface ProxyDomainNode {
@@ -71,6 +77,8 @@ function createDefaultConfig(): ProxyConfig {
     breakpointTimeoutSec: 60,
     maxEntries: DEFAULT_MAX_ENTRIES,
     maxBodyBytes: 2 * 1024 * 1024,
+    appFilterMode: 'all',
+    selectedApps: [],
     ruleGroups: []
   }
 }
@@ -84,6 +92,8 @@ function normalizeProxyConfig(raw: Partial<ProxyConfig> | null | undefined): Pro
     httpsBlacklist: Array.isArray(raw.httpsBlacklist) ? raw.httpsBlacklist : [],
     httpsWhitelist: Array.isArray(raw.httpsWhitelist) ? raw.httpsWhitelist : [],
     ignoreUpstreamTLSHosts: Array.isArray(raw.ignoreUpstreamTLSHosts) ? raw.ignoreUpstreamTLSHosts : [],
+    appFilterMode: raw.appFilterMode === 'selected_only' ? 'selected_only' : 'all',
+    selectedApps: Array.isArray(raw.selectedApps) ? raw.selectedApps : [],
     upstream: {
       ...def.upstream,
       ...(raw.upstream || {})
@@ -104,6 +114,7 @@ function normalizeProxyConfig(raw: Partial<ProxyConfig> | null | undefined): Pro
 
 function createDefaultFilters(): ProxyFilters {
   return {
+    app: '',
     domain: '',
     method: '',
     statusGroup: 'all',
@@ -166,6 +177,7 @@ export const useProxyStore = defineStore('proxy', () => {
   const pendingBreakpoints = ref<ProxyBreakpointItem[]>([])
   const recoveredNotice = ref('')
   const lanAddresses = ref<string[]>([])
+  const runningApps = ref<string[]>([])
   const filters = ref<ProxyFilters>(createDefaultFilters())
   const initialized = ref(false)
   const busy = ref(false)
@@ -177,6 +189,17 @@ export const useProxyStore = defineStore('proxy', () => {
   let stoppingPromise: Promise<void> | null = null
   let stopRequestedDuringStart = false
   let detailReqSeq = 0
+
+  const appTree = computed<ProxyAppNode[]>(() => {
+    const counts = new Map<string, number>()
+    for (const entry of entries.value) {
+      const name = (entry.appName || '').trim() || '本机应用'
+      counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    return Array.from(counts.entries())
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+  })
 
   const domainTree = computed<ProxyDomainNode[]>(() => {
     const counts = new Map<string, number>()
@@ -190,6 +213,7 @@ export const useProxyStore = defineStore('proxy', () => {
   })
 
   const filteredEntries = computed<ProxyEntrySummary[]>(() => {
+    const app = filters.value.app.trim().toLowerCase()
     const domain = filters.value.domain.trim().toLowerCase()
     const method = filters.value.method.trim().toUpperCase()
     const statusGroup = filters.value.statusGroup
@@ -197,6 +221,9 @@ export const useProxyStore = defineStore('proxy', () => {
     const keyword = filters.value.keyword.trim().toLowerCase()
 
     return entries.value.filter((entry) => {
+      if (app && ((entry.appName || '').trim() || '本机应用').toLowerCase() !== app) {
+        return false
+      }
       if (domain && (entry.host || '').toLowerCase() !== domain) {
         return false
       }
@@ -214,6 +241,7 @@ export const useProxyStore = defineStore('proxy', () => {
           entry.url,
           entry.host,
           entry.path,
+          entry.appName || '',
           entry.method,
           String(entry.status || ''),
           entry.contentType,
@@ -663,6 +691,32 @@ export const useProxyStore = defineStore('proxy', () => {
     }
   }
 
+  async function refreshRunningApps(): Promise<void> {
+    try {
+      const apps = await api.proxyListRunningApps()
+      runningApps.value = Array.isArray(apps) ? apps : []
+    } catch (err) {
+      errorMessage.value = formatErr(err)
+    }
+  }
+
+  async function updateAppFilter(mode: 'all' | 'selected_only', apps: string[]): Promise<void> {
+    busy.value = true
+    errorMessage.value = ''
+    try {
+      await api.proxyUpdateAppFilter(mode, apps)
+      config.value = normalizeProxyConfig({
+        ...config.value,
+        appFilterMode: mode,
+        selectedApps: apps
+      })
+    } catch (err) {
+      errorMessage.value = formatErr(err)
+    } finally {
+      busy.value = false
+    }
+  }
+
   function dismissRecoveredNotice(): void {
     recoveredNotice.value = ''
   }
@@ -682,10 +736,12 @@ export const useProxyStore = defineStore('proxy', () => {
     pendingBreakpoints,
     recoveredNotice,
     lanAddresses,
+    runningApps,
     filters,
     initialized,
     busy,
     errorMessage,
+    appTree,
     domainTree,
     filteredEntries,
     pendingBreakpointCount,
@@ -713,6 +769,8 @@ export const useProxyStore = defineStore('proxy', () => {
     exportCert,
     regenerateCert,
     refreshLanAddresses,
+    refreshRunningApps,
+    updateAppFilter,
     dismissRecoveredNotice,
     resetFilters
   }

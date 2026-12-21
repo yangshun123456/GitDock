@@ -84,6 +84,8 @@ export function GetConflictDetail(arg1:string,arg2:string):Promise<git.ConflictF
 
 export function GetDiff(arg1:string,arg2:string,arg3:string,arg4:string):Promise<git.FileDiffResult>;
 
+export function GetDiffWithContext(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number):Promise<git.FileDiffResult>;
+
 export function GetEditorCLIPath():Promise<string>;
 
 export function GetEnvironmentInfo():Promise<main.EnvInfo>;
@@ -162,6 +164,8 @@ export function ProxyInstallCert():Promise<void>;
 
 export function ProxyListEntries():Promise<Array<proxy.EntrySummary>>;
 
+export function ProxyListRunningApps():Promise<Array<string>>;
+
 export function ProxyPickLocalDir():Promise<string>;
 
 export function ProxyPickLocalFile():Promise<string>;
@@ -183,6 +187,8 @@ export function ProxyStart():Promise<proxy.ProxyStatus>;
 export function ProxyStop():Promise<proxy.ProxyStatus>;
 
 export function ProxyToggleSystemProxy(arg1:boolean):Promise<proxy.ProxyStatus>;
+
+export function ProxyUpdateAppFilter(arg1:string,arg2:Array<string>):Promise<void>;
 
 export function ProxyUpdateThrottle(arg1:proxy.ThrottleConfig):Promise<void>;
 

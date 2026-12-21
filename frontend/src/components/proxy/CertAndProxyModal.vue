@@ -269,6 +269,8 @@ async function handleSave() {
     ...draft.value,
     port,
     allowLAN: proxy.config.allowLAN,
+    appFilterMode: proxy.config.appFilterMode,
+    selectedApps: [...(proxy.config.selectedApps || [])],
     ruleGroups: proxy.config.ruleGroups,
     upstream: {
       mode: draft.value.upstream.mode,
@@ -393,6 +395,27 @@ async function handleSave() {
 
             <div v-if="proxy.certStatus?.statusMessage" class="text-[11.5px]" style="color: var(--gk-muted);">
               {{ proxy.certStatus.statusMessage }}
+            </div>
+
+            <div
+              v-if="proxy.certStatus?.platform === 'darwin' && !proxy.certStatus?.trusted && proxy.certStatus?.certPath"
+              class="px-2.5 py-2 rounded border text-[11px] space-y-1"
+              style="background: var(--gk-inset); border-color: var(--gk-divider); color: var(--gk-muted);"
+            >
+              <div>macOS 点击下方「一键安装并信任」会弹出系统钥匙串指纹/密码授权窗口；若未弹出或需手动信任，也可复制命令在终端执行：</div>
+              <div class="flex items-center gap-1.5">
+                <code class="flex-1 font-mono-code text-[10.5px] truncate select-all" style="color: var(--gk-text);">
+                  security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db "{{ proxy.certStatus.certPath }}"
+                </code>
+                <button
+                  type="button"
+                  class="px-1.5 py-0.5 rounded text-[10.5px] shrink-0 cursor-pointer hover:bg-[var(--gk-hover)]"
+                  style="border: 1px solid var(--gk-border); color: var(--gk-teal);"
+                  @click="copyText(`security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db &quot;${proxy.certStatus.certPath}&quot;`.replace(/&quot;/g, String.fromCharCode(34)), '终端安装命令')"
+                >
+                  复制命令
+                </button>
+              </div>
             </div>
 
             <div class="grid grid-cols-1 gap-2 pt-1 text-[11.5px]">

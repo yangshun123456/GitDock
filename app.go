@@ -317,6 +317,11 @@ func (a *App) GetDiff(repoPath, filePath, mode, commitHash string) (git.FileDiff
 	return git.GetDiff(a.getCtx(), repoPath, filePath, mode, commitHash)
 }
 
+// GetDiffWithContext parses unified diff data with configurable context lines (use a large value for full file context).
+func (a *App) GetDiffWithContext(repoPath, filePath, mode, commitHash string, contextLines int) (git.FileDiffResult, error) {
+	return git.GetDiffWithContext(a.getCtx(), repoPath, filePath, mode, commitHash, contextLines)
+}
+
 // PreviewPush inspects local commits, remote target, and push command before running Push.
 func (a *App) PreviewPush(repoPath, remote string) (git.PushPreview, error) {
 	return git.PreviewPush(a.getCtx(), repoPath, remote)
@@ -986,4 +991,19 @@ func (a *App) ProxyPickLocalDir() (string, error) {
 	return wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
 		Title: "选择本地映射目录",
 	})
+}
+
+func (a *App) ProxyListRunningApps() []string {
+	if a.proxyMgr == nil {
+		return proxy.ListRunningApps()
+	}
+	return a.proxyMgr.ListRunningApps()
+}
+
+func (a *App) ProxyUpdateAppFilter(mode string, apps []string) error {
+	mgr, err := a.ensureProxyMgr()
+	if err != nil {
+		return err
+	}
+	return mgr.UpdateAppFilter(mode, apps)
 }

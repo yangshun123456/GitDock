@@ -27,6 +27,11 @@ const (
 	// HttpsDecryptWhitelistOnly decrypts only HTTPS hosts matching HttpsWhitelist.
 	HttpsDecryptWhitelistOnly = "whitelist_only"
 
+	// AppFilterModeAll captures traffic from all applications.
+	AppFilterModeAll = "all"
+	// AppFilterModeSelectedOnly captures and decrypts only traffic from SelectedApps; other apps pass through silently.
+	AppFilterModeSelectedOnly = "selected_only"
+
 	// UpstreamModeAuto automatically detects and chains existing system proxies.
 	UpstreamModeAuto = "auto"
 	// UpstreamModeDirect connects directly to target hosts without an upstream proxy.
@@ -158,6 +163,8 @@ type ProxyConfig struct {
 	BreakpointTimeoutSec   int            `json:"breakpointTimeoutSec"`
 	MaxEntries             int            `json:"maxEntries"`
 	MaxBodyBytes           int            `json:"maxBodyBytes"`
+	AppFilterMode          string         `json:"appFilterMode"` // all | selected_only
+	SelectedApps           []string       `json:"selectedApps"`
 	RuleGroups             []RuleGroup    `json:"ruleGroups"`
 }
 
@@ -215,6 +222,8 @@ type EntrySummary struct {
 	HasError            bool     `json:"hasError"`
 	Imported            bool     `json:"imported"`
 	ClientAddr          string   `json:"clientAddr,omitempty"`
+	AppName             string   `json:"appName,omitempty"`
+	ProcessPID          int      `json:"processPid,omitempty"`
 	SSLPinningSuspected bool     `json:"sslPinningSuspected,omitempty"`
 	UpstreamTLSError    bool     `json:"upstreamTLSError,omitempty"`
 }
@@ -244,6 +253,8 @@ type EntryDetail struct {
 	ErrorMessage        string            `json:"errorMessage,omitempty"`
 	Imported            bool              `json:"imported"`
 	ClientAddr          string            `json:"clientAddr,omitempty"`
+	AppName             string            `json:"appName,omitempty"`
+	ProcessPID          int               `json:"processPid,omitempty"`
 	SSLPinningSuspected bool              `json:"sslPinningSuspected,omitempty"`
 	UpstreamTLSError    bool              `json:"upstreamTLSError,omitempty"`
 	QueryParams         []KeyValue        `json:"queryParams"`
@@ -294,6 +305,8 @@ func (d EntryDetail) Summary() EntrySummary {
 		HasError:            d.HasError,
 		Imported:            d.Imported,
 		ClientAddr:          d.ClientAddr,
+		AppName:             d.AppName,
+		ProcessPID:          d.ProcessPID,
 		SSLPinningSuspected: d.SSLPinningSuspected,
 		UpstreamTLSError:    d.UpstreamTLSError,
 	}

@@ -878,6 +878,10 @@ const hasTimingBreakdown = computed(() => {
 
         <!-- Protocol / Timing / Size / Upstream Meta -->
         <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style="color: var(--gk-muted);">
+          <span v-if="detail.appName">
+            应用：<strong class="font-medium" style="color: var(--gk-teal);">{{ detail.appName }}</strong>
+            <span v-if="detail.processPid" class="font-mono-code ml-0.5" style="color: var(--gk-dim);">#{{ detail.processPid }}</span>
+          </span>
           <span>
             协议：<strong class="font-mono-code font-medium" style="color: var(--gk-text);">{{ detail.protocol || 'HTTP/1.1' }}</strong>
           </span>

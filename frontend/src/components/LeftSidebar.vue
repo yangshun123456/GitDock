@@ -2,16 +2,21 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import * as api from '../api/wails'
 import type { BranchInfo, FileEntry, StashEntry } from '../api/wails'
-import { useWorkspaceStore } from '../stores/workspace'
+import { useWorkspaceStore, type FileClipboardEntry } from '../stores/workspace'
 import { isExternalFileKey } from '../utils/externalFile'
 import {
   decidePasteSource,
   isEditableOrTerminalElement,
+  isFileTreeDeleteShortcut,
+  pruneNestedPaths,
   resolveTreePasteTargetDir,
+  resolveTreeSelectionRange,
   shouldHandleFileTreeClipboard,
+  toggleTreeSelectionPath,
   type FileTreeClipboardAction
 } from '../utils/fileTreeClipboard'
 import { getFileIconSpec } from '../utils/fileIcons'
+import { resolveGitChangeVisual, type GitStatusVisual } from '../utils/gitStatusColor'
 import { isMacPlatform, modKeyLabel } from '../utils/platform'
 import ChevronIcon from './ChevronIcon.vue'
 import CloudIcon from './CloudIcon.vue'
@@ -33,6 +38,7 @@ const emit = defineEmits<{
   (e: 'requestCreateFolder', parentDir: string): void
   (e: 'requestRenameEntry', relPath: string, currentName: string): void
   (e: 'requestDeleteEntry', relPath: string, isDir: boolean): void
+  (e: 'requestDeleteEntries', entries: Array<{ relPath: string; isDir: boolean }>): void
 }>()
 
 const ws = useWorkspaceStore()
@@ -181,20 +187,28 @@ async function applyPendingTreeLocate() {
   await nextTick()
 
   const container = treeScrollRef.value
+  let matchedPath: string | null = null
   if (container) {
-    const rows = container.querySelectorAll<HTMLElement>('[data-tree-rel-path]')
-    for (const row of rows) {
-      if (row.dataset.treeRelPath === req.relPath) {
-        row.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    const candidates = [req.relPath, ...[...ancestors].reverse()]
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-tree-rel-path]'))
+    for (const candidate of candidates) {
+      const hit = rows.find((row) => row.dataset.treeRelPath === candidate)
+      if (hit) {
+        hit.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        matchedPath = candidate
         break
       }
     }
   }
 
-  locatedFlashPath.value = req.relPath
+  const flashTarget = matchedPath || req.relPath
+  if (matchedPath && matchedPath !== req.relPath) {
+    ws.selectTreePath(matchedPath)
+  }
+  locatedFlashPath.value = flashTarget
   if (locateFlashTimer) clearTimeout(locateFlashTimer)
   locateFlashTimer = setTimeout(() => {
-    if (locatedFlashPath.value === req.relPath) {
+    if (locatedFlashPath.value === flashTarget) {
       locatedFlashPath.value = null
     }
   }, 1500)
@@ -220,10 +234,37 @@ function getDirEntries(relDir: string): FileEntry[] {
   return list.filter((item) => item.name.toLowerCase().includes(q))
 }
 
-async function toggleDir(relDir: string) {
+function focusFileTree() {
+  treeScrollRef.value?.focus({ preventScroll: true })
+}
+
+function clearStrayWindowSelection() {
+  if (typeof window === 'undefined') return
+  if (isEditableOrTerminalElement(document.activeElement)) return
+  const sel = window.getSelection()
+  if (sel && !sel.isCollapsed) {
+    sel.removeAllRanges()
+  }
+}
+
+function scrollTreeRowIntoView(relPath: string) {
+  const container = treeScrollRef.value
+  if (!container || !relPath) return
+  const rows = container.querySelectorAll<HTMLElement>('[data-tree-rel-path]')
+  for (const row of rows) {
+    if (row.dataset.treeRelPath === relPath) {
+      row.scrollIntoView({ block: 'nearest' })
+      break
+    }
+  }
+}
+
+async function toggleDir(relDir: string, selectRow = true) {
   const t = tab.value
   if (!t) return
-  ws.selectTreePath(relDir)
+  if (selectRow) {
+    ws.selectTreePath(relDir)
+  }
   const expandKey = `${t.repoPath}::${relDir}`
   expandedDirs[expandKey] = !expandedDirs[expandKey]
   if (expandedDirs[expandKey]) {
@@ -231,13 +272,60 @@ async function toggleDir(relDir: string) {
   }
 }
 
-function handleTreeItemClick(entry: FileEntry) {
+function handleTreeRowMouseDown(e: MouseEvent) {
+  if (e.button !== 0) return
+  if (e.shiftKey || e.metaKey || e.ctrlKey) {
+    e.preventDefault()
+  }
+  focusFileTree()
+  clearStrayWindowSelection()
+}
+
+function handleTreeItemClick(entry: FileEntry, e: MouseEvent) {
+  focusFileTree()
+  clearStrayWindowSelection()
+  const mac = isMacPlatform(ws.envInfo?.os)
+  const modPressed = mac ? e.metaKey : e.ctrlKey
+
+  if (e.shiftKey) {
+    const anchor = tab.value?.treeSelectionAnchor || tab.value?.selectedTreePath || entry.relPath
+    const res = resolveTreeSelectionRange(
+      visibleTreePaths.value,
+      anchor,
+      entry.relPath,
+      tab.value?.selectedTreePaths || [],
+      modPressed
+    )
+    ws.setTreeSelection(res.selectedPaths, res.focusedPath, res.anchorPath)
+    return
+  }
+
+  if (modPressed) {
+    const res = toggleTreeSelectionPath(tab.value?.selectedTreePaths || [], entry.relPath, visibleTreePaths.value)
+    ws.setTreeSelection(res.selectedPaths, res.focusedPath, res.anchorPath)
+    return
+  }
+
   ws.selectTreePath(entry.relPath)
   if (entry.isDir) {
-    void toggleDir(entry.relPath)
+    void toggleDir(entry.relPath, false)
   } else {
-    void ws.openCodeTab(entry.relPath)
+    void ws.openCodeTab(entry.relPath, { preserveTreeFocus: true })
   }
+}
+
+function handleTreeItemContextMenu(entry: FileEntry, e: MouseEvent) {
+  focusFileTree()
+  if (!selectedPathSet.value.has(entry.relPath)) {
+    ws.selectTreePath(entry.relPath)
+  } else if (tab.value) {
+    tab.value.lastPathSource = 'tree'
+  }
+  openContextMenu(e, {
+    kind: 'file-entry',
+    entry,
+    targetDir: entry.isDir ? entry.relPath : parentDirOf(entry.relPath)
+  })
 }
 
 function isDirExpanded(relDir: string): boolean {
@@ -267,6 +355,43 @@ const flattenedTree = computed<FlatTreeItem[]>(() => {
   return out
 })
 
+const visibleTreePaths = computed(() => flattenedTree.value.map((item) => item.entry.relPath))
+
+const selectedPathSet = computed(() => new Set(tab.value?.selectedTreePaths || []))
+
+const selectedEntryCount = computed(() => selectedPathSet.value.size)
+
+const isRootSelected = computed(
+  () => tab.value?.lastPathSource === 'tree' && tab.value?.selectedTreePath === '' && selectedPathSet.value.size === 0
+)
+
+function isEntrySelected(relPath: string): boolean {
+  const t = tab.value
+  if (!t) return false
+  if (selectedPathSet.value.size > 0) {
+    return selectedPathSet.value.has(relPath)
+  }
+  return t.lastPathSource === 'tree' && t.selectedTreePath === relPath
+}
+
+function isEntryCut(relPath: string): boolean {
+  const cb = ws.fileClipboard
+  const repo = tab.value?.repoPath
+  if (!cb || !repo || cb.mode !== 'cut' || cb.repoPath !== repo) return false
+  return cb.entries.some((e) => e.relPath === relPath)
+}
+
+function clearMultiSelection() {
+  const t = tab.value
+  if (!t) return
+  if (t.selectedTreePath) {
+    ws.selectTreePath(t.selectedTreePath)
+  } else {
+    ws.selectTreePath('')
+  }
+  focusFileTree()
+}
+
 const filteredLocal = computed(() => {
   const q = filterText.value.trim().toLowerCase()
   return (snap.value?.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q))
@@ -291,8 +416,19 @@ function isRefFiltered(fullName: string): boolean {
   return Boolean(tab.value?.filteredRefs.includes(fullName))
 }
 
-function fileChangeStatus(relPath: string): string {
-  return snap.value?.changes.find((c) => c.path === relPath)?.status || ''
+const fileChangeMap = computed(() => {
+  const map = new Map<string, GitStatusVisual>()
+  for (const c of snap.value?.changes || []) {
+    const visual = resolveGitChangeVisual(c)
+    if (visual) {
+      map.set(c.path, visual)
+    }
+  }
+  return map
+})
+
+function fileChangeVisual(relPath: string): GitStatusVisual | null {
+  return fileChangeMap.value.get(relPath) || null
 }
 
 function switchLeftMode(mode: 'git' | 'files') {
@@ -364,11 +500,12 @@ function isMenuTarget(kind: SidebarMenuTarget['kind'], key: string): boolean {
 const activeRepoClipboard = computed(() => {
   const cb = ws.fileClipboard
   const repo = tab.value?.repoPath
-  if (!cb || !repo) return null
+  if (!cb || !repo || cb.entries.length === 0) return null
   return cb
 })
 
 const modLabel = computed(() => modKeyLabel(ws.envInfo?.os))
+const deleteKeyLabel = computed(() => (isMacPlatform(ws.envInfo?.os) ? '⌫' : 'Del'))
 
 function joinAbsPath(baseRepo: string, relPath: string): string {
   if (!relPath) return baseRepo
@@ -387,24 +524,54 @@ function ensureDirExpanded(relDir: string) {
   expandedDirs[`${t.repoPath}::${relDir}`] = true
 }
 
-function copyEntryToAppClipboard(entry: FileEntry, mode: 'copy' | 'cut') {
+function dedupeEntries(entries: FileEntry[]): FileEntry[] {
+  const map = new Map<string, FileEntry>()
+  for (const entry of entries) {
+    if (entry.relPath) {
+      map.set(entry.relPath, entry)
+    }
+  }
+  const kept = pruneNestedPaths(Array.from(map.keys()))
+  const out: FileEntry[] = []
+  for (const rel of kept) {
+    const found = map.get(rel)
+    if (found) out.push(found)
+  }
+  return out
+}
+
+const contextMenuTargetEntries = computed<FileEntry[]>(() => {
+  const t = contextMenu.value?.target
+  if (!t || t.kind !== 'file-entry' || !t.entry) return []
+  if (selectedPathSet.value.has(t.entry.relPath) && selectedPathSet.value.size > 1) {
+    const resolved = resolveSelectedEntriesFromPaths(tab.value?.selectedTreePaths || [])
+    if (resolved.length > 0) return resolved
+  }
+  return [t.entry]
+})
+
+function copyEntriesToAppClipboard(entries: FileEntry[], mode: 'copy' | 'cut') {
   const repo = tab.value?.repoPath
   closeContextMenu()
   if (!repo) return
-  const payload = { repoPath: repo, relPath: entry.relPath, isDir: entry.isDir, mode, sysChangeCount: null as string | null }
+  const deduped = dedupeEntries(entries)
+  if (deduped.length === 0) return
+  const clipEntries: FileClipboardEntry[] = deduped.map((e) => ({ relPath: e.relPath, isDir: e.isDir }))
+  const payload = { repoPath: repo, entries: clipEntries, mode, sysChangeCount: null as string | null }
   ws.setFileClipboard(payload)
   void api
     .getSystemClipboardChangeCount()
     .then((sig) => {
-      const cur = ws.fileClipboard
-      if (cur && cur.repoPath === repo && cur.relPath === entry.relPath && cur.mode === mode) {
-        cur.sysChangeCount = sig ? sig : null
+      if (ws.fileClipboard === payload) {
+        payload.sysChangeCount = sig ? sig : null
       }
     })
     .catch(() => {})
+  const actionLabel = mode === 'cut' ? '剪切' : '复制'
+  const subject = clipEntries.length === 1 ? `「${fileBaseName(clipEntries[0].relPath)}」` : ` ${clipEntries.length} 项`
   ws.showNotice({
     type: 'info',
-    message: `已${mode === 'cut' ? '剪切' : '复制'}「${entry.name}」，在目标文件夹按 ${modLabel.value}V 或右键即可粘贴`
+    message: `已${actionLabel}${subject}，在目标文件夹按 ${modLabel.value}V 或右键即可粘贴`
   })
 }
 
@@ -412,41 +579,84 @@ async function pasteAppClipboardToDir(targetDir: string) {
   const repo = tab.value?.repoPath
   const cb = activeRepoClipboard.value
   closeContextMenu()
-  if (!repo || !cb) return
+  if (!repo || !cb || cb.entries.length === 0) return
+  const targetLabel = targetDir || '项目根目录'
   try {
     if (cb.repoPath === repo) {
+      const pastedRels: string[] = []
+      const failedEntries: FileClipboardEntry[] = []
+      const errors: string[] = []
+      for (const item of cb.entries) {
+        try {
+          if (cb.mode === 'cut') {
+            const nextRel = await api.moveEntry(repo, item.relPath, targetDir)
+            ws.handleRenamedTreePath(item.relPath, nextRel)
+            pastedRels.push(nextRel)
+          } else {
+            const nextRel = await api.copyEntry(repo, item.relPath, targetDir)
+            pastedRels.push(nextRel)
+          }
+        } catch (itemErr) {
+          failedEntries.push(item)
+          errors.push(`${fileBaseName(item.relPath)}: ${itemErr instanceof Error ? itemErr.message : String(itemErr)}`)
+        }
+      }
       if (cb.mode === 'cut') {
-        const nextRel = await api.moveEntry(repo, cb.relPath, targetDir)
-        ws.handleRenamedTreePath(cb.relPath, nextRel)
-        ws.setFileClipboard(null)
+        ws.setFileClipboard(
+          failedEntries.length > 0 ? { ...cb, entries: failedEntries } : null
+        )
+      }
+      if (pastedRels.length > 0) {
         ensureDirExpanded(targetDir)
+        ws.setTreeSelection(pastedRels, pastedRels[pastedRels.length - 1], pastedRels[0])
         ws.bumpFileTree()
         await ws.refreshRepo(repo, true)
-        ws.showNotice({ type: 'success', message: `已移动到 ${nextRel}` })
+      }
+      if (errors.length === 0) {
+        if (pastedRels.length === 1) {
+          ws.showNotice({
+            type: 'success',
+            message: cb.mode === 'cut' ? `已移动到 ${pastedRels[0]}` : `已粘贴副本 ${pastedRels[0]}`
+          })
+        } else {
+          ws.showNotice({
+            type: 'success',
+            message: cb.mode === 'cut' ? `已移动 ${pastedRels.length} 项到 ${targetLabel}` : `已粘贴 ${pastedRels.length} 项到 ${targetLabel}`
+          })
+        }
+      } else if (pastedRels.length > 0) {
+        ws.showNotice({
+          type: 'warning',
+          message: `已${cb.mode === 'cut' ? '移动' : '粘贴'} ${pastedRels.length} 项到 ${targetLabel}，${errors.length} 项失败：${errors[0]}`
+        })
       } else {
-        const nextRel = await api.copyEntry(repo, cb.relPath, targetDir)
-        ensureDirExpanded(targetDir)
-        ws.bumpFileTree()
-        await ws.refreshRepo(repo, true)
-        ws.showNotice({ type: 'success', message: `已粘贴副本 ${nextRel}` })
+        ws.showNotice({ type: 'error', message: `粘贴失败：${errors[0]}` })
       }
       return
     }
 
-    // Cross-repo paste: import from source repo's absolute path
-    const srcAbs = joinAbsPath(cb.repoPath, cb.relPath)
-    const imported = await api.importExternalPaths(repo, targetDir, [srcAbs])
+    // Cross-repo paste: import from source repo's absolute paths
+    const srcAbsList = cb.entries.map((item) => joinAbsPath(cb.repoPath, item.relPath))
+    const imported = await api.importExternalPaths(repo, targetDir, srcAbsList)
     if (cb.mode === 'cut') {
-      await api.deleteEntry(cb.repoPath, cb.relPath)
+      for (const item of cb.entries) {
+        await api.deleteEntry(cb.repoPath, item.relPath)
+      }
       ws.setFileClipboard(null)
       void ws.refreshRepo(cb.repoPath, true)
     }
     ensureDirExpanded(targetDir)
+    if (imported.length > 0) {
+      ws.setTreeSelection(imported, imported[imported.length - 1], imported[0])
+    }
     ws.bumpFileTree()
     await ws.refreshRepo(repo, true)
     ws.showNotice({
       type: 'success',
-      message: `已${cb.mode === 'cut' ? '跨仓移动' : '跨仓粘贴'}到 ${imported[0] || targetDir || '项目根目录'}`
+      message:
+        imported.length === 1
+          ? `已${cb.mode === 'cut' ? '跨仓移动' : '跨仓粘贴'}到 ${imported[0] || targetLabel}`
+          : `已${cb.mode === 'cut' ? '跨仓移动' : '跨仓粘贴'} ${imported.length} 项到 ${targetLabel}`
     })
   } catch (err) {
     ws.showNotice({ type: 'error', message: `粘贴失败：${err instanceof Error ? err.message : String(err)}` })
@@ -460,6 +670,9 @@ async function pasteSystemClipboardToDir(targetDir: string) {
   try {
     const imported = await api.pasteSystemFilesToDir(repo, targetDir)
     ensureDirExpanded(targetDir)
+    if (imported.length > 0) {
+      ws.setTreeSelection(imported, imported[imported.length - 1], imported[0])
+    }
     ws.bumpFileTree()
     await ws.refreshRepo(repo, true)
     ws.showNotice({
@@ -469,6 +682,16 @@ async function pasteSystemClipboardToDir(targetDir: string) {
   } catch (err) {
     ws.showNotice({ type: 'warning', message: err instanceof Error ? err.message : String(err) })
   }
+}
+
+function requestDeleteTreeEntries(entries: FileEntry[]) {
+  closeContextMenu()
+  const deduped = dedupeEntries(entries)
+  if (deduped.length === 0) return
+  emit(
+    'requestDeleteEntries',
+    deduped.map((e) => ({ relPath: e.relPath, isDir: e.isDir }))
+  )
 }
 
 let treePasteBusy = false
@@ -524,31 +747,46 @@ function findEntryByRelPath(relPath: string | null): FileEntry | null {
   return (dirCache[key] || []).find((entry) => entry.relPath === relPath) || null
 }
 
-function resolveKeyboardSelectedEntry(): FileEntry | null {
-  const activeEl = document.activeElement as HTMLElement | null
-  if (activeEl && treeScrollRef.value?.contains(activeEl)) {
-    const row = activeEl.closest<HTMLElement>('[data-tree-rel-path]')
-    if (row?.dataset.treeRelPath) {
-      return findEntryByRelPath(row.dataset.treeRelPath)
-    }
-    return null
+function resolveSelectedEntriesFromPaths(rawPaths: string[]): FileEntry[] {
+  const pruned = pruneNestedPaths(rawPaths)
+  const out: FileEntry[] = []
+  for (const rel of pruned) {
+    const entry = findEntryByRelPath(rel)
+    if (entry) out.push(entry)
   }
-  return findEntryByRelPath(tab.value?.selectedTreePath ?? null)
+  return out
+}
+
+function resolveKeyboardSelectedEntries(): FileEntry[] {
+  const t = tab.value
+  if (!t) return []
+  if (t.selectedTreePaths.length > 0) {
+    return resolveSelectedEntriesFromPaths(t.selectedTreePaths)
+  }
+  if (t.selectedTreePath) {
+    const entry = findEntryByRelPath(t.selectedTreePath)
+    return entry ? [entry] : []
+  }
+  return []
+}
+
+function isKnownDirPath(relPath: string): boolean {
+  const t = tab.value
+  if (!t || !relPath) return false
+  if (`${t.repoPath}::${relPath}` in expandedDirs) return true
+  const cacheKey = `${t.repoPath}::${t.showHiddenFiles ? '1' : '0'}::${relPath}`
+  return cacheKey in dirCache
 }
 
 function resolveKeyboardPasteTargetDir(): string {
-  const activeEl = document.activeElement as HTMLElement | null
-  if (activeEl && treeScrollRef.value?.contains(activeEl)) {
-    const dropEl = activeEl.closest<HTMLElement>('[data-file-tree-drop-dir]')
-    if (dropEl) {
-      return dropEl.getAttribute('data-file-tree-drop-dir') || ''
-    }
-  }
   const selected = tab.value?.selectedTreePath ?? null
   if (!selected) return ''
   const entry = findEntryByRelPath(selected)
   if (entry) {
     return resolveTreePasteTargetDir(entry.relPath, entry.isDir)
+  }
+  if (isKnownDirPath(selected)) {
+    return resolveTreePasteTargetDir(selected, true)
   }
   return resolveTreePasteTargetDir(selected, null)
 }
@@ -578,6 +816,9 @@ async function pasteSmartToDir(targetDir: string) {
     try {
       const imported = await api.pasteSystemFilesToDir(repo, targetDir)
       ensureDirExpanded(targetDir)
+      if (imported.length > 0) {
+        ws.setTreeSelection(imported, imported[imported.length - 1], imported[0])
+      }
       ws.bumpFileTree()
       await ws.refreshRepo(repo, true)
       ws.showNotice({
@@ -686,15 +927,136 @@ async function copyText(text: string, label: string) {
   }
 }
 
+function isTreeKeyboardNavActive(): boolean {
+  const t = tab.value
+  const treeEl = treeScrollRef.value
+  if (!t || !treeEl || treeEl.offsetParent === null) return false
+  if (ws.leftTab !== 'files' || ws.leftCollapsed) return false
+  if (t.activeView !== 'git' && t.activeView !== 'code') return false
+  if (hasBlockingModalOverlay()) return false
+  const activeEl = document.activeElement
+  if (isEditableOrTerminalElement(activeEl)) return false
+  return Boolean(activeEl && treeEl.contains(activeEl))
+}
+
+function handleTreeArrowNavigation(e: KeyboardEvent): boolean {
+  if (!isTreeKeyboardNavActive()) return false
+  const paths = visibleTreePaths.value
+  if (paths.length === 0) return false
+  const t = tab.value
+  if (!t) return false
+
+  if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault()
+    const delta = e.key === 'ArrowDown' ? 1 : -1
+    const curPath = t.selectedTreePath || ''
+    const curIdx = paths.indexOf(curPath)
+    const nextIdx =
+      curIdx < 0
+        ? delta > 0
+          ? 0
+          : paths.length - 1
+        : Math.max(0, Math.min(paths.length - 1, curIdx + delta))
+    const nextPath = paths[nextIdx]
+    if (e.shiftKey) {
+      const anchor = t.treeSelectionAnchor || (curIdx >= 0 ? curPath : nextPath)
+      const res = resolveTreeSelectionRange(paths, anchor, nextPath)
+      ws.setTreeSelection(res.selectedPaths, res.focusedPath, res.anchorPath)
+    } else {
+      ws.selectTreePath(nextPath)
+    }
+    scrollTreeRowIntoView(nextPath)
+    return true
+  }
+
+  if (!e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+    const curPath = t.selectedTreePath
+    if (!curPath) return false
+    const entry = findEntryByRelPath(curPath)
+    if (!entry) return false
+    e.preventDefault()
+    if (e.key === 'ArrowRight') {
+      if (entry.isDir) {
+        if (!isDirExpanded(entry.relPath)) {
+          void toggleDir(entry.relPath, false)
+        } else {
+          const idx = paths.indexOf(entry.relPath)
+          const next = idx >= 0 ? paths[idx + 1] : ''
+          if (next && next.startsWith(`${entry.relPath}/`)) {
+            ws.selectTreePath(next)
+            scrollTreeRowIntoView(next)
+          }
+        }
+      }
+      return true
+    }
+    if (entry.isDir && isDirExpanded(entry.relPath)) {
+      void toggleDir(entry.relPath, false)
+      return true
+    }
+    const parent = parentDirOf(entry.relPath)
+    if (parent) {
+      ws.selectTreePath(parent)
+      scrollTreeRowIntoView(parent)
+    }
+    return true
+  }
+
+  if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const curPath = t.selectedTreePath
+    if (!curPath) return false
+    const entry = findEntryByRelPath(curPath)
+    if (!entry) return false
+    e.preventDefault()
+    if (entry.isDir) {
+      void toggleDir(entry.relPath, false)
+    } else {
+      void ws.openCodeTab(entry.relPath, { preserveTreeFocus: true })
+    }
+    return true
+  }
+
+  return false
+}
+
 function onMenuKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && contextMenu.value) {
-    closeContextMenu()
+  if (e.key === 'Escape') {
+    if (contextMenu.value) {
+      closeContextMenu()
+      return
+    }
+    if (isTreeKeyboardNavActive() && selectedEntryCount.value > 1) {
+      e.preventDefault()
+      clearMultiSelection()
+      return
+    }
     return
   }
+
+  if (isFileTreeDeleteShortcut(e, ws.envInfo?.os)) {
+    if (!canTriggerTreeClipboard('delete')) return
+    const entries = resolveKeyboardSelectedEntries()
+    if (entries.length === 0) return
+    e.preventDefault()
+    requestDeleteTreeEntries(entries)
+    return
+  }
+
+  if (handleTreeArrowNavigation(e)) {
+    return
+  }
+
   const mac = isMacPlatform(ws.envInfo?.os)
   const modOnly = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
   if (!modOnly || e.altKey || e.shiftKey) return
   const key = e.key.toLowerCase()
+  if ((e.code === 'KeyA' || key === 'a') && isTreeKeyboardNavActive()) {
+    const paths = visibleTreePaths.value
+    if (paths.length === 0) return
+    e.preventDefault()
+    ws.setTreeSelection(paths, paths[paths.length - 1], paths[0])
+    return
+  }
   if (e.code === 'KeyV' || key === 'v') {
     if (!canTriggerTreeClipboard('paste')) return
     e.preventDefault()
@@ -703,11 +1065,11 @@ function onMenuKeydown(e: KeyboardEvent) {
   } else if (e.code === 'KeyC' || key === 'c' || e.code === 'KeyX' || key === 'x') {
     const action: 'copy' | 'cut' = e.code === 'KeyX' || key === 'x' ? 'cut' : 'copy'
     if (!canTriggerTreeClipboard(action)) return
-    const entry = resolveKeyboardSelectedEntry()
-    if (!entry) return
+    const entries = resolveKeyboardSelectedEntries()
+    if (entries.length === 0) return
     e.preventDefault()
     if (!markTreeClipboardAction(action)) return
-    copyEntryToAppClipboard(entry, action)
+    copyEntriesToAppClipboard(entries, action)
   }
 }
 
@@ -720,20 +1082,20 @@ function onFileTreePaste(e: ClipboardEvent) {
 
 function onFileTreeCopy(e: ClipboardEvent) {
   if (!canTriggerTreeClipboard('copy')) return
-  const entry = resolveKeyboardSelectedEntry()
-  if (!entry) return
+  const entries = resolveKeyboardSelectedEntries()
+  if (entries.length === 0) return
   e.preventDefault()
   if (!markTreeClipboardAction('copy')) return
-  copyEntryToAppClipboard(entry, 'copy')
+  copyEntriesToAppClipboard(entries, 'copy')
 }
 
 function onFileTreeCut(e: ClipboardEvent) {
   if (!canTriggerTreeClipboard('cut')) return
-  const entry = resolveKeyboardSelectedEntry()
-  if (!entry) return
+  const entries = resolveKeyboardSelectedEntries()
+  if (entries.length === 0) return
   e.preventDefault()
   if (!markTreeClipboardAction('cut')) return
-  copyEntryToAppClipboard(entry, 'cut')
+  copyEntriesToAppClipboard(entries, 'cut')
 }
 
 onMounted(() => {
@@ -1180,13 +1542,50 @@ onBeforeUnmount(() => {
       </div>
 
       <div
+        v-if="selectedEntryCount > 1"
+        class="px-2.5 py-1.5 border-b flex items-center justify-between gap-2 text-xs"
+        style="background: rgba(63, 182, 198, 0.12); border-color: var(--gk-divider); color: var(--gk-teal);"
+      >
+        <span class="truncate font-medium">已选 {{ selectedEntryCount }} 项</span>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            class="px-1.5 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-text);"
+            :title="`复制已选 (${modLabel}C)`"
+            @click="copyEntriesToAppClipboard(resolveKeyboardSelectedEntries(), 'copy')"
+          >
+            复制
+          </button>
+          <button
+            type="button"
+            class="px-1.5 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-red);"
+            :title="`删除已选 (${deleteKeyLabel})`"
+            @click="requestDeleteTreeEntries(resolveKeyboardSelectedEntries())"
+          >
+            删除
+          </button>
+          <button
+            type="button"
+            class="px-1 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+            style="color: var(--gk-muted);"
+            title="取消多选 (Esc)"
+            @click="clearMultiSelection"
+          >
+            ×
+          </button>
+        </div>
+      </div>
+
+      <div
         ref="treeScrollRef"
         tabindex="-1"
         class="flex-1 overflow-y-auto p-1.5 space-y-0.5 focus:outline-none"
         data-file-tree-drop-dir=""
-        @mousedown.self="ws.selectTreePath('')"
+        @mousedown.self="ws.selectTreePath(''); focusFileTree(); clearStrayWindowSelection()"
         @scroll="closeContextMenu"
-        @contextmenu="openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
+        @contextmenu="ws.selectTreePath(''); focusFileTree(); openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
         @dragover.prevent="dragOverDir = ''"
         @dragleave.self="dragOverDir = null"
         @drop="dragOverDir = null"
@@ -1199,11 +1598,17 @@ onBeforeUnmount(() => {
           data-file-tree-drop-dir=""
           :style="{
             background: 'var(--gk-tree-root)',
-            outline: dragOverDir === '' ? '1px dashed var(--gk-teal)' : 'none'
+            outline:
+              dragOverDir === ''
+                ? '1px dashed var(--gk-teal)'
+                : isRootSelected
+                  ? '1px solid rgba(63, 182, 198, 0.55)'
+                  : 'none'
           }"
           :title="`点击选中根目录（支持 ${modLabel}V 粘贴或右键管理）`"
-          @click="ws.selectTreePath(''); rootExpanded = !rootExpanded"
-          @contextmenu="ws.selectTreePath(''); openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
+          @mousedown="focusFileTree(); clearStrayWindowSelection()"
+          @click="ws.selectTreePath(''); focusFileTree(); rootExpanded = !rootExpanded"
+          @contextmenu="ws.selectTreePath(''); focusFileTree(); openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
           @dragover.prevent.stop="dragOverDir = ''"
           @drop="dragOverDir = null"
         >
@@ -1228,13 +1633,13 @@ onBeforeUnmount(() => {
           :data-file-tree-drop-dir="item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
           :style="{
             paddingLeft: `${12 + item.depth * 16}px`,
+            opacity: isEntryCut(item.entry.relPath) ? 0.55 : 1,
             background:
               locatedFlashPath === item.entry.relPath
                 ? 'rgba(63, 182, 198, 0.28)'
-                : tab?.activeCodeFile === item.entry.relPath ||
-                    (tab?.lastPathSource === 'tree' && tab?.selectedTreePath === item.entry.relPath)
+                : isEntrySelected(item.entry.relPath)
                   ? 'var(--gk-select)'
-                  : isMenuTarget('file-entry', item.entry.relPath)
+                  : tab?.activeCodeFile === item.entry.relPath || isMenuTarget('file-entry', item.entry.relPath)
                     ? 'var(--gk-hover)'
                     : '',
             outline:
@@ -1242,18 +1647,14 @@ onBeforeUnmount(() => {
                 ? '1px solid var(--gk-teal)'
                 : item.entry.isDir && dragOverDir === item.entry.relPath
                   ? '1px dashed var(--gk-teal)'
-                  : 'none'
+                  : selectedEntryCount > 1 && tab?.selectedTreePath === item.entry.relPath
+                    ? '1px solid rgba(63, 182, 198, 0.5)'
+                    : 'none'
           }"
-          :title="`${item.entry.relPath}（右键管理文件）`"
-          @click="handleTreeItemClick(item.entry)"
-          @contextmenu="
-            ws.selectTreePath(item.entry.relPath);
-            openContextMenu($event, {
-              kind: 'file-entry',
-              entry: item.entry,
-              targetDir: item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)
-            })
-          "
+          :title="`${item.entry.relPath}（Shift 连选 / ${modLabel} 点选 / ${modLabel}C 复制 / ${modLabel}V 粘贴 / ${deleteKeyLabel} 删除）`"
+          @mousedown="handleTreeRowMouseDown($event)"
+          @click="handleTreeItemClick(item.entry, $event)"
+          @contextmenu="handleTreeItemContextMenu(item.entry, $event)"
           @dragover.prevent.stop="dragOverDir = item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
           @drop="dragOverDir = null"
         >
@@ -1282,10 +1683,9 @@ onBeforeUnmount(() => {
 
             <span
               class="text-[13.5px] truncate"
+              :class="fileChangeVisual(item.entry.relPath)?.strikethrough ? 'line-through' : ''"
               :style="{
-                color: fileChangeStatus(item.entry.relPath)
-                  ? 'var(--gk-blue)'
-                  : 'var(--gk-text)'
+                color: fileChangeVisual(item.entry.relPath)?.color || 'var(--gk-text)'
               }"
             >
               {{ item.entry.name }}
@@ -1300,11 +1700,11 @@ onBeforeUnmount(() => {
               title="未保存"
             />
             <span
-              v-if="fileChangeStatus(item.entry.relPath)"
+              v-if="fileChangeVisual(item.entry.relPath)"
               class="font-mono-code text-xs font-semibold"
-              style="color: var(--gk-amber);"
+              :style="{ color: fileChangeVisual(item.entry.relPath)!.color }"
             >
-              {{ fileChangeStatus(item.entry.relPath) }}
+              {{ fileChangeVisual(item.entry.relPath)!.label }}
             </span>
           </span>
         </button>
@@ -1715,7 +2115,13 @@ onBeforeUnmount(() => {
         <template v-else-if="contextMenu.target.kind === 'file-entry'">
           <div class="px-3 py-1.5 border-b mb-1" style="border-color: var(--gk-divider);">
             <div class="text-xs font-medium truncate" style="color: var(--gk-teal);">
-              {{ contextMenu.target.entry ? contextMenu.target.entry.name : tab?.repoName || '项目根目录' }}
+              {{
+                contextMenuTargetEntries.length > 1
+                  ? `已选 ${contextMenuTargetEntries.length} 个项目`
+                  : contextMenu.target.entry
+                    ? contextMenu.target.entry.name
+                    : tab?.repoName || '项目根目录'
+              }}
             </div>
             <div class="font-mono-code text-[11px] truncate" style="color: var(--gk-dim);">
               {{ contextMenu.target.targetDir ? `目标目录：${contextMenu.target.targetDir}` : '目标目录：项目根目录' }}
@@ -1747,7 +2153,15 @@ onBeforeUnmount(() => {
             style="color: var(--gk-teal);"
             @click="pasteAppClipboardToDir(contextMenu.target.targetDir)"
           >
-            <span class="truncate">📋 粘贴「{{ fileBaseName(activeRepoClipboard.relPath) }}」到这里 ({{ activeRepoClipboard.mode === 'cut' ? '移动' : '复制' }})</span>
+            <span class="truncate">
+              📋
+              {{
+                activeRepoClipboard.entries.length === 1
+                  ? `粘贴「${fileBaseName(activeRepoClipboard.entries[0].relPath)}」到这里`
+                  : `粘贴已选的 ${activeRepoClipboard.entries.length} 项到这里`
+              }}
+              ({{ activeRepoClipboard.mode === 'cut' ? '移动' : '复制' }})
+            </span>
             <span class="text-[11px] opacity-70 shrink-0">{{ modLabel }}V</span>
           </button>
 
@@ -1768,28 +2182,29 @@ onBeforeUnmount(() => {
             📎 选择本机文件复制到这里...
           </button>
 
-          <template v-if="contextMenu.target.entry">
+          <template v-if="contextMenuTargetEntries.length > 0">
             <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
 
             <button
               type="button"
               class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
-              @click="copyEntryToAppClipboard(contextMenu.target.entry, 'copy')"
+              @click="copyEntriesToAppClipboard(contextMenuTargetEntries, 'copy')"
             >
-              <span>⧉ 复制</span>
+              <span>{{ contextMenuTargetEntries.length > 1 ? `⧉ 复制已选 (${contextMenuTargetEntries.length} 项)` : '⧉ 复制' }}</span>
               <span class="text-[11px] opacity-60 shrink-0">{{ modLabel }}C</span>
             </button>
 
             <button
               type="button"
               class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
-              @click="copyEntryToAppClipboard(contextMenu.target.entry, 'cut')"
+              @click="copyEntriesToAppClipboard(contextMenuTargetEntries, 'cut')"
             >
-              <span>✂ 剪切</span>
+              <span>{{ contextMenuTargetEntries.length > 1 ? `✂ 剪切已选 (${contextMenuTargetEntries.length} 项)` : '✂ 剪切' }}</span>
               <span class="text-[11px] opacity-60 shrink-0">{{ modLabel }}X</span>
             </button>
 
             <button
+              v-if="contextMenuTargetEntries.length === 1 && contextMenu.target.entry"
               type="button"
               class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
               @click="emit('requestRenameEntry', contextMenu.target.entry.relPath, contextMenu.target.entry.name); closeContextMenu()"
@@ -1804,17 +2219,31 @@ onBeforeUnmount(() => {
             v-if="contextMenu.target.entry"
             type="button"
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
-            @click="copyText(contextMenu.target.entry.relPath, '相对路径')"
+            @click="
+              copyText(
+                contextMenuTargetEntries.length > 1
+                  ? contextMenuTargetEntries.map((e) => e.relPath).join('\n')
+                  : contextMenu.target.entry.relPath,
+                contextMenuTargetEntries.length > 1 ? ` ${contextMenuTargetEntries.length} 条相对路径` : '相对路径'
+              )
+            "
           >
-            🔗 复制相对路径
+            🔗 {{ contextMenuTargetEntries.length > 1 ? `复制已选相对路径 (${contextMenuTargetEntries.length} 项)` : '复制相对路径' }}
           </button>
 
           <button
             type="button"
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
-            @click="copyText(buildAbsPath(contextMenu.target.entry?.relPath || ''), '绝对路径')"
+            @click="
+              copyText(
+                contextMenuTargetEntries.length > 1
+                  ? contextMenuTargetEntries.map((e) => buildAbsPath(e.relPath)).join('\n')
+                  : buildAbsPath(contextMenu.target.entry?.relPath || ''),
+                contextMenuTargetEntries.length > 1 ? ` ${contextMenuTargetEntries.length} 条绝对路径` : '绝对路径'
+              )
+            "
           >
-            🔗 复制绝对路径
+            🔗 {{ contextMenuTargetEntries.length > 1 ? `复制已选绝对路径 (${contextMenuTargetEntries.length} 项)` : '复制绝对路径' }}
           </button>
 
           <button
@@ -1825,15 +2254,23 @@ onBeforeUnmount(() => {
             📂 在访达 / 资源管理器中显示
           </button>
 
-          <template v-if="contextMenu.target.entry">
+          <template v-if="contextMenuTargetEntries.length > 0">
             <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
             <button
               type="button"
-              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
               style="color: var(--gk-red);"
-              @click="emit('requestDeleteEntry', contextMenu.target.entry.relPath, contextMenu.target.entry.isDir); closeContextMenu()"
+              @click="requestDeleteTreeEntries(contextMenuTargetEntries)"
             >
-              ✕ 删除{{ contextMenu.target.entry.isDir ? '文件夹' : '文件' }}...
+              <span>
+                ✕
+                {{
+                  contextMenuTargetEntries.length > 1
+                    ? `删除已选 (${contextMenuTargetEntries.length} 项)...`
+                    : `删除${contextMenuTargetEntries[0].isDir ? '文件夹' : '文件'}...`
+                }}
+              </span>
+              <span class="text-[11px] opacity-70 shrink-0">{{ deleteKeyLabel }}</span>
             </button>
           </template>
         </template>

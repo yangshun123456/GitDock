@@ -26,7 +26,7 @@ func isWebSocketUpgrade(req *http.Request) bool {
 	return strings.Contains(connHdr, "upgrade")
 }
 
-func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, isTLS bool, clientAddr string) {
+func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, isTLS bool, clientAddr string, appInfo AppInfo) {
 	started := time.Now()
 	origScheme := "ws"
 	httpAltScheme := "http"
@@ -113,6 +113,8 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, isTLS b
 			HasError:     true,
 			ErrorMessage: err.Error(),
 			ClientAddr:   clientAddr,
+			AppName:      appInfo.Name,
+			ProcessPID:   appInfo.PID,
 			ReqHeaders:   httpHeaderToKV(outReq.Header),
 			ResHeaders:   resHeaders,
 			UpstreamTLSError: isUpstreamTLSError(err),
@@ -161,6 +163,8 @@ func (s *Server) handleWebSocket(w http.ResponseWriter, r *http.Request, isTLS b
 		IsWebSocket:  true,
 		MatchedRules: matchedRules,
 		ClientAddr:   clientAddr,
+		AppName:      appInfo.Name,
+		ProcessPID:   appInfo.PID,
 		QueryParams:  parseOrderedQuery(r.URL.RawQuery),
 		ReqHeaders:   httpHeaderToKV(outReq.Header),
 		ReqCookies:   parseReqCookies(outReq.Header),

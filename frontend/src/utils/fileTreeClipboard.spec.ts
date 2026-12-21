@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   decidePasteSource,
+  isFileTreeDeleteShortcut,
+  pruneNestedPaths,
   resolveTreePasteTargetDir,
-  shouldHandleFileTreeClipboard
+  resolveTreeSelectionRange,
+  shouldHandleFileTreeClipboard,
+  toggleTreeSelectionPath
 } from './fileTreeClipboard'
 
 describe('fileTreeClipboard', () => {
@@ -176,5 +180,136 @@ describe('fileTreeClipboard', () => {
         currentSysSig: '13'
       })
     ).toBe('system-first')
+  })
+
+  it('prunes nested descendant paths without false prefix matches', () => {
+    expect(pruneNestedPaths(['src', 'src/api', 'src/App.vue', 'src2', 'src2/index.ts', 'README.md'])).toEqual([
+      'src',
+      'src2',
+      'README.md'
+    ])
+    expect(pruneNestedPaths(['src/api/user.ts', 'src', 'src/api'])).toEqual(['src'])
+    expect(pruneNestedPaths(['', '/', 'a.ts', 'a.ts'])).toEqual(['a.ts'])
+  })
+
+  it('computes Shift-click contiguous selection ranges in both directions and additive mode', () => {
+    const visible = ['public', 'src', 'src/api', 'src/assets', 'src/App.vue', '.env']
+
+    const forward = resolveTreeSelectionRange(visible, 'src', 'src/App.vue')
+    expect(forward).toEqual({
+      selectedPaths: ['src', 'src/api', 'src/assets', 'src/App.vue'],
+      anchorPath: 'src',
+      focusedPath: 'src/App.vue'
+    })
+
+    const backward = resolveTreeSelectionRange(visible, 'src/App.vue', 'src')
+    expect(backward).toEqual({
+      selectedPaths: ['src', 'src/api', 'src/assets', 'src/App.vue'],
+      anchorPath: 'src/App.vue',
+      focusedPath: 'src'
+    })
+
+    const additive = resolveTreeSelectionRange(visible, 'src/assets', '.env', ['public'], true)
+    expect(additive.selectedPaths).toEqual(['public', 'src/assets', 'src/App.vue', '.env'])
+    expect(additive.anchorPath).toBe('src/assets')
+    expect(additive.focusedPath).toBe('.env')
+
+    const missingAnchor = resolveTreeSelectionRange(visible, 'collapsed/file.ts', 'src/api')
+    expect(missingAnchor).toEqual({
+      selectedPaths: ['src/api'],
+      anchorPath: 'src/api',
+      focusedPath: 'src/api'
+    })
+  })
+
+  it('toggles individual paths in multi-selection while preserving visible order', () => {
+    const visible = ['a', 'b', 'c', 'd']
+    const added = toggleTreeSelectionPath(['c'], 'a', visible)
+    expect(added).toEqual({
+      selectedPaths: ['a', 'c'],
+      anchorPath: 'a',
+      focusedPath: 'a'
+    })
+
+    const removed = toggleTreeSelectionPath(['a', 'c'], 'a', visible)
+    expect(removed).toEqual({
+      selectedPaths: ['c'],
+      anchorPath: 'c',
+      focusedPath: 'c'
+    })
+
+    const emptied = toggleTreeSelectionPath(['c'], 'c', visible)
+    expect(emptied).toEqual({
+      selectedPaths: [],
+      anchorPath: null,
+      focusedPath: null
+    })
+  })
+
+  it('recognizes delete shortcuts on macOS and Windows without clashing with modifiers', () => {
+    expect(
+      isFileTreeDeleteShortcut(
+        { key: 'Backspace', code: 'Backspace', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        'darwin'
+      )
+    ).toBe(true)
+    expect(
+      isFileTreeDeleteShortcut(
+        { key: 'Backspace', code: 'Backspace', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+        'darwin'
+      )
+    ).toBe(true)
+    expect(
+      isFileTreeDeleteShortcut(
+        { key: 'Delete', code: 'Delete', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false },
+        'windows'
+      )
+    ).toBe(true)
+    expect(
+      isFileTreeDeleteShortcut(
+        { key: 'Backspace', code: 'Backspace', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false },
+        'windows'
+      )
+    ).toBe(false)
+    expect(
+      isFileTreeDeleteShortcut(
+        { key: 'Backspace', code: 'Backspace', metaKey: false, ctrlKey: false, altKey: true, shiftKey: false },
+        'darwin'
+      )
+    ).toBe(false)
+  })
+
+  it('allows delete shortcut in file tree and blocks when editor or modal is active', () => {
+    expect(
+      shouldHandleFileTreeClipboard({
+        action: 'delete',
+        leftTab: 'files',
+        leftCollapsed: false,
+        activeView: 'code',
+        hasActiveRepo: true,
+        hasBlockingModal: false,
+        isActiveElementEditable: false,
+        isFocusInFileTree: true,
+        isBodyOrNullFocus: false,
+        lastPathSource: 'tree',
+        hasTextSelection: false
+      })
+    ).toBe(true)
+
+    expect(
+      shouldHandleFileTreeClipboard({
+        action: 'delete',
+        leftTab: 'files',
+        leftCollapsed: false,
+        activeView: 'code',
+        hasActiveRepo: true,
+        hasBlockingModal: false,
+        isActiveElementEditable: true,
+        isFocusInFileTree: false,
+        isBodyOrNullFocus: false,
+        lastPathSource: 'tree',
+        hasTextSelection: false
+      })
+    ).toBe(false)
   })
 })

@@ -49,6 +49,8 @@ func DefaultConfig() ProxyConfig {
 		BreakpointTimeoutSec: DefaultBreakpointTimeoutSec,
 		MaxEntries:           DefaultMaxEntries,
 		MaxBodyBytes:         DefaultMaxBodyBytes,
+		AppFilterMode:        AppFilterModeAll,
+		SelectedApps:         []string{},
 		RuleGroups:           []RuleGroup{},
 	}
 }
@@ -122,6 +124,12 @@ func NormalizeConfig(cfg *ProxyConfig) {
 	}
 	if cfg.IgnoreUpstreamTLSHosts == nil {
 		cfg.IgnoreUpstreamTLSHosts = []string{}
+	}
+	if cfg.AppFilterMode != AppFilterModeAll && cfg.AppFilterMode != AppFilterModeSelectedOnly {
+		cfg.AppFilterMode = AppFilterModeAll
+	}
+	if cfg.SelectedApps == nil {
+		cfg.SelectedApps = []string{}
 	}
 	if cfg.RuleGroups == nil {
 		cfg.RuleGroups = []RuleGroup{}

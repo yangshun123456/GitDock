@@ -36,12 +36,13 @@ type ServerDeps struct {
 
 // Server is the pure-Go HTTP/HTTPS MITM and WebSocket proxy server.
 type Server struct {
-	ca          *CAManager
-	store       *SessionStore
-	rules       *RuleEngine
-	breakpoints *BreakpointManager
-	onEntry     func(EntrySummary)
-	onWSFrame   func(entryID string, frame WSFrame)
+	ca           *CAManager
+	store        *SessionStore
+	rules        *RuleEngine
+	breakpoints  *BreakpointManager
+	procResolver *ProcessResolver
+	onEntry      func(EntrySummary)
+	onWSFrame    func(entryID string, frame WSFrame)
 
 	mu            sync.RWMutex
 	cfg           ProxyConfig
@@ -68,6 +69,7 @@ func NewServer(deps ServerDeps) *Server {
 		store:         deps.Store,
 		rules:         deps.Rules,
 		breakpoints:   deps.Breakpoints,
+		procResolver:  NewProcessResolver(),
 		onEntry:       deps.OnEntry,
 		onWSFrame:     deps.OnWSFrame,
 		cfg:           cfg,
@@ -242,12 +244,81 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if isWebSocketUpgrade(r) {
-		s.handleWebSocket(w, r, false, r.RemoteAddr)
+	cfg, _, _, selfPort := s.snapshotConfig()
+	appInfo := s.resolveClientApp(r.RemoteAddr, selfPort)
+	if !s.shouldCaptureApp(cfg, appInfo) {
+		s.forwardPlainHTTPBypass(w, r)
 		return
 	}
 
-	s.handleHTTPExchange(w, r, false, r.RemoteAddr)
+	if isWebSocketUpgrade(r) {
+		s.handleWebSocket(w, r, false, r.RemoteAddr, appInfo)
+		return
+	}
+
+	s.handleHTTPExchange(w, withClientAppInfo(r, appInfo), false, r.RemoteAddr)
+}
+
+type clientAppCtxKey struct{}
+
+func withClientAppInfo(r *http.Request, info AppInfo) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), clientAppCtxKey{}, info))
+}
+
+func clientAppInfoFromRequest(r *http.Request) (AppInfo, bool) {
+	if r == nil {
+		return AppInfo{}, false
+	}
+	v, ok := r.Context().Value(clientAppCtxKey{}).(AppInfo)
+	return v, ok
+}
+
+func (s *Server) resolveClientApp(remoteAddr string, listenPort int) AppInfo {
+	if s.procResolver == nil {
+		return AppInfo{Name: "本机应用"}
+	}
+	return s.procResolver.ResolveRemoteAddr(remoteAddr, listenPort)
+}
+
+func (s *Server) shouldCaptureApp(cfg ProxyConfig, appInfo AppInfo) bool {
+	if cfg.AppFilterMode != AppFilterModeSelectedOnly || len(cfg.SelectedApps) == 0 {
+		return true
+	}
+	return AppMatchesSelection(appInfo.Name, cfg.SelectedApps)
+}
+
+func (s *Server) forwardPlainHTTPBypass(w http.ResponseWriter, r *http.Request) {
+	if r.Body != nil {
+		defer r.Body.Close()
+	}
+	origURL := buildOriginalURL(r, "http")
+	outReq, err := http.NewRequestWithContext(r.Context(), r.Method, origURL, r.Body)
+	if err != nil {
+		http.Error(w, "invalid target url", http.StatusBadGateway)
+		return
+	}
+	outReq.Header = r.Header.Clone()
+	removeHopByHopHeaders(outReq.Header)
+	outReq.ContentLength = r.ContentLength
+
+	tr, _, closeTr := s.selectUpstreamTransport(outReq.URL)
+	if closeTr {
+		defer tr.CloseIdleConnections()
+	}
+	resp, err := tr.RoundTrip(outReq)
+	if err != nil {
+		http.Error(w, "Upstream request failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	resHeaders := resp.Header.Clone()
+	removeHopByHopHeaders(resHeaders)
+	copyHeaderToWriter(w.Header(), resHeaders)
+	w.WriteHeader(resp.StatusCode)
+	if r.Method != http.MethodHead && resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotModified {
+		_, _ = io.Copy(w, resp.Body)
+	}
 }
 
 func (s *Server) isDirectOrSelfTarget(r *http.Request, port int) bool {
@@ -336,8 +407,14 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		_ = clientConn.Close()
 		return
 	}
+	appInfo := s.resolveClientApp(r.RemoteAddr, selfPort)
+	if !s.shouldCaptureApp(cfg, appInfo) {
+		// Unselected application: pure silent TCP tunnel (no MITM, no capture noise).
+		s.handleTunnel(clientConn, targetAddr, targetHost, r.RemoteAddr, appInfo, true)
+		return
+	}
 	if !s.shouldDecryptHost(cfg, targetHost) {
-		s.handleTunnel(clientConn, targetAddr, targetHost, r.RemoteAddr)
+		s.handleTunnel(clientConn, targetAddr, targetHost, r.RemoteAddr, appInfo, false)
 		return
 	}
 
@@ -351,45 +428,49 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if firstByte[0] != 0x16 {
-		s.serveConnLoop(clientConn, br, targetAddr, r.RemoteAddr, false)
+		s.serveConnLoop(clientConn, br, targetAddr, r.RemoteAddr, false, appInfo)
 		return
 	}
 
 	wrappedConn := &bufferedConn{Conn: clientConn, br: br}
-	s.handleMITM(wrappedConn, targetAddr, targetHost, r.RemoteAddr)
+	s.handleMITM(wrappedConn, targetAddr, targetHost, r.RemoteAddr, appInfo)
 }
 
-func (s *Server) handleTunnel(clientConn net.Conn, targetAddr, targetHost, clientAddr string) {
+func (s *Server) handleTunnel(clientConn net.Conn, targetAddr, targetHost, clientAddr string, appInfo AppInfo, silent bool) {
 	defer clientConn.Close()
 	started := time.Now()
 	entryID := uuid.NewString()
 
 	upConn, err := s.dialUpstream(context.Background(), "tcp", targetAddr, "https://"+targetAddr)
 	if err != nil {
-		summary := s.store.Add(EntryDetail{
-			ID:           entryID,
-			Method:       http.MethodConnect,
-			Scheme:       "https",
-			Host:         targetHost,
-			Path:         "/",
-			URL:          "https://" + targetAddr,
-			Status:       http.StatusBadGateway,
-			DurationMs:   time.Since(started).Milliseconds(),
-			StartedAt:    started.UnixMilli(),
-			Protocol:     "TUNNEL",
-			IsTunnel:     true,
-			HasError:     true,
-			ErrorMessage: err.Error(),
-			ClientAddr:   clientAddr,
-		})
-		s.emitEntry(summary)
+		if !silent {
+			summary := s.store.Add(EntryDetail{
+				ID:           entryID,
+				Method:       http.MethodConnect,
+				Scheme:       "https",
+				Host:         targetHost,
+				Path:         "/",
+				URL:          "https://" + targetAddr,
+				Status:       http.StatusBadGateway,
+				DurationMs:   time.Since(started).Milliseconds(),
+				StartedAt:    started.UnixMilli(),
+				Protocol:     "TUNNEL",
+				IsTunnel:     true,
+				HasError:     true,
+				ErrorMessage: err.Error(),
+				ClientAddr:   clientAddr,
+				AppName:      appInfo.Name,
+				ProcessPID:   appInfo.PID,
+			})
+			s.emitEntry(summary)
+		}
 		return
 	}
 	defer upConn.Close()
 
 	cfg, _, _, _ := s.snapshotConfig()
 	downKbps, upKbps, latMs, jitterMs := 0, 0, 0, 0
-	if ThrottleMatchesHost(cfg.Throttle, targetHost) {
+	if !silent && ThrottleMatchesHost(cfg.Throttle, targetHost) {
 		downKbps, upKbps, latMs, jitterMs = ResolveThrottleProfile(cfg.Throttle)
 	}
 	effLat := ComputeJitteredLatency(latMs, jitterMs)
@@ -415,27 +496,31 @@ func (s *Server) handleTunnel(clientConn net.Conn, targetAddr, targetHost, clien
 	}()
 	wg.Wait()
 
-	summary := s.store.Add(EntryDetail{
-		ID:         entryID,
-		Method:     http.MethodConnect,
-		Scheme:     "https",
-		Host:       targetHost,
-		Path:       "/",
-		URL:        "https://" + targetAddr,
-		Status:     http.StatusOK,
-		StatusText: "200 Tunnel",
-		ReqSize:    reqBytes,
-		ResSize:    resBytes,
-		DurationMs: time.Since(started).Milliseconds(),
-		StartedAt:  started.UnixMilli(),
-		Protocol:   "TUNNEL",
-		IsTunnel:   true,
-		ClientAddr: clientAddr,
-	})
-	s.emitEntry(summary)
+	if !silent {
+		summary := s.store.Add(EntryDetail{
+			ID:         entryID,
+			Method:     http.MethodConnect,
+			Scheme:     "https",
+			Host:       targetHost,
+			Path:       "/",
+			URL:        "https://" + targetAddr,
+			Status:     http.StatusOK,
+			StatusText: "200 Tunnel",
+			ReqSize:    reqBytes,
+			ResSize:    resBytes,
+			DurationMs: time.Since(started).Milliseconds(),
+			StartedAt:  started.UnixMilli(),
+			Protocol:   "TUNNEL",
+			IsTunnel:   true,
+			ClientAddr: clientAddr,
+			AppName:    appInfo.Name,
+			ProcessPID: appInfo.PID,
+		})
+		s.emitEntry(summary)
+	}
 }
 
-func (s *Server) handleMITM(clientConn net.Conn, targetAddr, targetHost, clientAddr string) {
+func (s *Server) handleMITM(clientConn net.Conn, targetAddr, targetHost, clientAddr string, appInfo AppInfo) {
 	defer clientConn.Close()
 
 	if s.ca == nil {
@@ -472,15 +557,17 @@ func (s *Server) handleMITM(clientConn net.Conn, targetAddr, targetHost, clientA
 			ErrorMessage:        "客户端 TLS 握手失败（可能存在 SSL Pinning 或未信任根证书）: " + err.Error(),
 			SSLPinningSuspected: true,
 			ClientAddr:          clientAddr,
+			AppName:             appInfo.Name,
+			ProcessPID:          appInfo.PID,
 		})
 		s.emitEntry(summary)
 		return
 	}
 	defer tlsConn.Close()
-	s.serveConnLoop(tlsConn, bufio.NewReader(tlsConn), targetAddr, clientAddr, true)
+	s.serveConnLoop(tlsConn, bufio.NewReader(tlsConn), targetAddr, clientAddr, true, appInfo)
 }
 
-func (s *Server) serveConnLoop(conn net.Conn, br *bufio.Reader, targetAddr, clientAddr string, isTLS bool) {
+func (s *Server) serveConnLoop(conn net.Conn, br *bufio.Reader, targetAddr, clientAddr string, isTLS bool, appInfo AppInfo) {
 	defer conn.Close()
 	scheme := "http"
 	if isTLS {
@@ -503,12 +590,12 @@ func (s *Server) serveConnLoop(conn net.Conn, br *bufio.Reader, targetAddr, clie
 
 		if isWebSocketUpgrade(req) {
 			rw := newConnResponseWriter(conn, br, false)
-			s.handleWebSocket(rw, req, isTLS, clientAddr)
+			s.handleWebSocket(rw, req, isTLS, clientAddr, appInfo)
 			return
 		}
 
 		rw := newConnResponseWriter(conn, br, req.Method == http.MethodHead)
-		s.handleHTTPExchange(rw, req, isTLS, clientAddr)
+		s.handleHTTPExchange(rw, withClientAppInfo(req, appInfo), isTLS, clientAddr)
 		if err := rw.Finish(); err != nil {
 			return
 		}
@@ -535,6 +622,29 @@ func (s *Server) handleHTTPExchangeWithID(w http.ResponseWriter, r *http.Request
 	if entryID == "" {
 		entryID = uuid.NewString()
 	}
+	appInfo, hasApp := clientAppInfoFromRequest(r)
+	if !hasApp {
+		if clientAddr == "composer" {
+			appInfo = AppInfo{Name: "GitDock Composer"}
+		} else {
+			_, _, _, selfPort := s.snapshotConfig()
+			appInfo = s.resolveClientApp(clientAddr, selfPort)
+		}
+	}
+	defer func() {
+		if appInfo.Name != "" || appInfo.PID > 0 {
+			if updated, ok := s.store.Update(entryID, func(d *EntryDetail) {
+				if d.AppName == "" {
+					d.AppName = appInfo.Name
+				}
+				if d.ProcessPID == 0 {
+					d.ProcessPID = appInfo.PID
+				}
+			}); ok {
+				s.emitEntry(updated)
+			}
+		}
+	}()
 	started := time.Now()
 	cfg, _, _, _ := s.snapshotConfig()
 	maxBody := cfg.MaxBodyBytes

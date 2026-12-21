@@ -671,4 +671,50 @@ describe('useWorkspaceStore', () => {
       col: 3
     })
   })
+
+  it('tracks multi-select file tree paths, preserves tree focus when opening from tree, and syncs clipboard on delete/rename', async () => {
+    const store = useWorkspaceStore()
+    await store.openRepo('/repos/alpha')
+
+    store.selectTreePath('src')
+    expect(store.activeTab?.selectedTreePath).toBe('src')
+    expect(store.activeTab?.selectedTreePaths).toEqual(['src'])
+    expect(store.activeTab?.treeSelectionAnchor).toBe('src')
+    expect(store.activeTab?.lastPathSource).toBe('tree')
+
+    // Opening a file from the tree can preserve tree focus for subsequent Cmd+C / Cmd+V / Delete
+    store.selectTreePath('src/App.vue')
+    await store.openCodeTab('src/App.vue', { preserveTreeFocus: true })
+    expect(store.activeTab?.lastPathSource).toBe('tree')
+    expect(store.activeTab?.activeCodeFile).toBe('src/App.vue')
+
+    // Multi-selection & multi-item clipboard
+    store.setTreeSelection(['src/a.ts', 'src/b.ts', 'src/c.ts'], 'src/c.ts', 'src/a.ts')
+    expect(store.activeTab?.selectedTreePaths).toEqual(['src/a.ts', 'src/b.ts', 'src/c.ts'])
+    expect(store.activeTab?.selectedTreePath).toBe('src/c.ts')
+    expect(store.activeTab?.treeSelectionAnchor).toBe('src/a.ts')
+
+    store.setFileClipboard({
+      repoPath: '/repos/alpha',
+      mode: 'copy',
+      entries: [
+        { relPath: 'src/a.ts', isDir: false },
+        { relPath: 'src/b.ts', isDir: false }
+      ]
+    })
+
+    // Rename remaps both selection and clipboard
+    store.handleRenamedTreePath('src/b.ts', 'src/b-renamed.ts')
+    expect(store.activeTab?.selectedTreePaths).toEqual(['src/a.ts', 'src/b-renamed.ts', 'src/c.ts'])
+    expect(store.fileClipboard?.entries.map((e) => e.relPath)).toEqual(['src/a.ts', 'src/b-renamed.ts'])
+
+    // Delete prunes affected items from selection and clipboard
+    store.handleDeletedTreePath('src/a.ts')
+    expect(store.activeTab?.selectedTreePaths).toEqual(['src/b-renamed.ts', 'src/c.ts'])
+    expect(store.fileClipboard?.entries.map((e) => e.relPath)).toEqual(['src/b-renamed.ts'])
+
+    store.handleDeletedTreePath('src/b-renamed.ts')
+    expect(store.fileClipboard).toBeNull()
+    expect(store.activeTab?.selectedTreePaths).toEqual(['src/c.ts'])
+  })
 })

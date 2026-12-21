@@ -14,6 +14,7 @@ import {
   type ProxyStatusGroupFilter
 } from '../../stores/proxy'
 import UiCheckbox from '../UiCheckbox.vue'
+import AppFilterModal from './AppFilterModal.vue'
 import BreakpointDrawer from './BreakpointDrawer.vue'
 import CertAndProxyModal from './CertAndProxyModal.vue'
 import ComposerModal from './ComposerModal.vue'
@@ -64,6 +65,8 @@ const composerSeed = ref<ProxyComposerSeed | null>(null)
 const certModalOpen = ref(false)
 const certModalInitialTab = ref<CertModalSection>('cert')
 const mobileModalOpen = ref(false)
+const appFilterModalOpen = ref(false)
+const leftGroupTab = ref<'app' | 'domain'>('app')
 
 // Toast notification inside workbench
 const toastState = ref<{ type: 'success' | 'info' | 'warning' | 'error'; message: string } | null>(null)
@@ -157,12 +160,22 @@ const activeRuleCount = computed(() => {
 const hasActiveFilters = computed(() => {
   const f = proxy.filters
   return Boolean(
-    f.domain ||
+    f.app ||
+      f.domain ||
       f.method ||
       f.keyword.trim() ||
       f.statusGroup !== 'all' ||
       f.contentCategory !== 'all'
   )
+})
+
+const appFilterLabel = computed(() => {
+  if (proxy.config.appFilterMode === 'selected_only' && (proxy.config.selectedApps || []).length > 0) {
+    const list = proxy.config.selectedApps
+    if (list.length === 1) return `仅抓: ${list[0]}`
+    return `仅抓 ${list.length} 个应用`
+  }
+  return '全部应用'
 })
 
 const currentThrottlePreset = computed<ProxyThrottlePreset>(() => {
@@ -324,6 +337,7 @@ function onGlobalKeyDown(ev: KeyboardEvent) {
     composerModalOpen.value = false
     certModalOpen.value = false
     mobileModalOpen.value = false
+    appFilterModalOpen.value = false
   }
 }
 
@@ -774,6 +788,26 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
           </span>
         </button>
 
+        <!-- App Filter Selection Pill -->
+        <button
+          type="button"
+          class="px-2.5 py-1 rounded-md cursor-pointer inline-flex items-center gap-1.5 transition-colors hover:bg-[var(--gk-hover)]"
+          :style="
+            proxy.config.appFilterMode === 'selected_only' && (proxy.config.selectedApps || []).length > 0
+              ? 'background: rgba(56, 161, 105, 0.16); color: var(--gk-green); border: 1px solid rgba(56, 161, 105, 0.45); font-weight: 600;'
+              : 'background: var(--gk-inset); color: var(--gk-text); border: 1px solid var(--gk-border);'
+          "
+          :title="
+            proxy.config.appFilterMode === 'selected_only' && (proxy.config.selectedApps || []).length > 0
+              ? `当前仅抓取选定应用：${(proxy.config.selectedApps || []).join('、')}（未选中应用静默透传）`
+              : '点击选择只抓指定应用（例如只抓 Chrome / 微信 / node）'
+          "
+          @click="appFilterModalOpen = true"
+        >
+          <span>应用</span>
+          <span class="max-w-[120px] truncate">{{ appFilterLabel }}</span>
+        </button>
+
         <!-- HTTPS Decrypt Mode Quick Pill -->
         <button
           type="button"
@@ -1007,24 +1041,85 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
         class="shrink-0 flex flex-col min-h-0 overflow-hidden border-r select-none"
         :style="{ width: `${leftWidth}px`, background: 'var(--gk-left)', borderColor: 'var(--gk-border)' }"
       >
-        <!-- Domain Tree -->
+        <!-- App / Domain Tree -->
         <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
           <div
-            class="px-3 py-1.5 border-b flex items-center justify-between gap-1 shrink-0"
+            class="px-2 py-1.5 border-b flex items-center justify-between gap-1 shrink-0"
             style="border-color: var(--gk-divider);"
           >
-            <span class="text-[11px] font-semibold" style="color: var(--gk-dim);">域名分组</span>
+            <div class="inline-flex items-center rounded p-0.5 border text-[11px]" style="background: var(--gk-inset); border-color: var(--gk-border);">
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded cursor-pointer transition-colors"
+                :style="leftGroupTab === 'app' ? 'background: var(--gk-toolbar); color: var(--gk-text); font-weight: 600;' : 'color: var(--gk-muted);'"
+                @click="leftGroupTab = 'app'"
+              >
+                应用
+              </button>
+              <button
+                type="button"
+                class="px-2 py-0.5 rounded cursor-pointer transition-colors"
+                :style="leftGroupTab === 'domain' ? 'background: var(--gk-toolbar); color: var(--gk-text); font-weight: 600;' : 'color: var(--gk-muted);'"
+                @click="leftGroupTab = 'domain'"
+              >
+                域名
+              </button>
+            </div>
             <button
-              v-if="proxy.filters.domain"
+              v-if="leftGroupTab === 'app' ? proxy.filters.app : proxy.filters.domain"
               type="button"
               class="text-[10.5px] hover:underline cursor-pointer"
               style="color: var(--gk-teal);"
-              @click="proxy.filters.domain = ''"
+              @click="leftGroupTab === 'app' ? (proxy.filters.app = '') : (proxy.filters.domain = '')"
             >
               全部
             </button>
           </div>
-          <div class="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 text-xs">
+          <!-- App Tree List -->
+          <div v-if="leftGroupTab === 'app'" class="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 text-xs">
+            <button
+              type="button"
+              class="w-full px-2 py-1 rounded flex items-center justify-between gap-1.5 cursor-pointer transition-colors"
+              :style="
+                !proxy.filters.app
+                  ? 'background: var(--gk-select); color: var(--gk-text); font-weight: 600;'
+                  : 'color: var(--gk-muted);'
+              "
+              @click="proxy.filters.app = ''"
+            >
+              <span class="truncate">全部应用</span>
+              <span
+                class="px-1.5 rounded-full font-mono-code text-[10.5px] shrink-0"
+                style="background: var(--gk-toolbar); color: var(--gk-muted);"
+              >
+                {{ proxy.entries.length }}
+              </span>
+            </button>
+
+            <button
+              v-for="node in proxy.appTree"
+              :key="node.name"
+              type="button"
+              class="w-full px-2 py-1 rounded flex items-center justify-between gap-1.5 cursor-pointer hover:bg-[var(--gk-hover)] transition-colors"
+              :style="
+                proxy.filters.app.toLowerCase() === node.name.toLowerCase()
+                  ? 'background: var(--gk-select); color: var(--gk-text); font-weight: 600;'
+                  : 'color: var(--gk-muted);'
+              "
+              :title="node.name"
+              @click="proxy.filters.app = proxy.filters.app.toLowerCase() === node.name.toLowerCase() ? '' : node.name"
+            >
+              <span class="text-[11.5px] truncate">{{ node.name }}</span>
+              <span
+                class="px-1.5 rounded-full font-mono-code text-[10.5px] shrink-0"
+                style="background: var(--gk-toolbar); color: var(--gk-dim);"
+              >
+                {{ node.count }}
+              </span>
+            </button>
+          </div>
+          <!-- Domain Tree List -->
+          <div v-else class="flex-1 min-h-0 overflow-y-auto p-1.5 space-y-0.5 text-xs">
             <button
               type="button"
               class="w-full px-2 py-1 rounded flex items-center justify-between gap-1.5 cursor-pointer transition-colors"
@@ -1575,6 +1670,12 @@ function rowStatusColor(entry: ProxyEntrySummary): string {
     <MobileConnectModal
       :open="mobileModalOpen"
       @close="mobileModalOpen = false"
+      @toast="handleComponentToast"
+    />
+
+    <AppFilterModal
+      :open="appFilterModalOpen"
+      @close="appFilterModalOpen = false"
       @toast="handleComponentToast"
     />
   </section>

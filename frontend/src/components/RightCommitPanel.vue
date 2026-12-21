@@ -4,6 +4,7 @@ import * as api from '../api/wails'
 import type { AICommitExplanation, ChangedFile, CommitNode } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
 import { getFileIconSpec } from '../utils/fileIcons'
+import { resolveGitChangeVisual } from '../utils/gitStatusColor'
 import ChevronIcon from './ChevronIcon.vue'
 import UiCheckbox from './UiCheckbox.vue'
 
@@ -124,6 +125,10 @@ function openFileChangeDiff(f: ChangedFile) {
   void ws.openDiffView(f.path, mode)
 }
 
+function locateInFileTree(relPath: string) {
+  ws.locateFileInTree(relPath)
+}
+
 const neverCommitItems = computed(() => {
   const byPath = new Map((snap.value?.changes || []).map((c) => [c.path, c]))
   const items = ws.activeNeverCommitFiles.map((path) => ({
@@ -223,11 +228,7 @@ function fileParentHint(fp: string): string {
 }
 
 function fileNameColor(f: ChangedFile): string {
-  if (f.conflicted) return 'var(--gk-red)'
-  if (f.status === 'D') return 'var(--gk-dim)'
-  if (f.status === 'A') return 'var(--gk-green)'
-  if (f.status === '??') return 'var(--gk-amber)'
-  return 'var(--gk-blue)'
+  return resolveGitChangeVisual(f)?.color || 'var(--gk-blue)'
 }
 
 function groupByDir(items: ChangedFile[]): Array<{ dir: string; files: ChangedFile[] }> {
@@ -574,6 +575,20 @@ function abortConflict() {
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
                   <button
+                    type="button"
+                    class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                    :class="tab.openedFile === f.path ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                    style="color: var(--gk-teal);"
+                    title="在左侧工程目录中定位此文件"
+                    @click.stop="locateInFileTree(f.path)"
+                  >
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <circle cx="8" cy="8" r="4.5" />
+                      <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                      <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                    </svg>
+                  </button>
+                  <button
                     v-if="f.conflicted"
                     type="button"
                     class="px-2 py-0.5 rounded text-xs font-medium cursor-pointer"
@@ -643,34 +658,50 @@ function abortConflict() {
                       {{ splitPath(f.path).name }}
                     </span>
                   </span>
-                  <button
-                    v-if="f.conflicted"
-                    type="button"
-                    class="px-2 py-0.5 rounded text-xs font-medium cursor-pointer"
-                    style="background: rgba(229,83,75,0.2); border: 1px solid rgba(229,83,75,0.65); color: #ff9b95;"
-                    @click.stop="ws.openConflictResolver(f.path)"
-                  >
-                    解决
-                  </button>
-                  <div v-else class="flex items-center gap-1 shrink-0">
+                  <div class="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
-                      class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
-                      style="color: var(--gk-amber);"
-                      title="移入「永不提交文件」"
-                      @click.stop="ws.addNeverCommitFile(f.path)"
+                      class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                      :class="tab.openedFile === f.path ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                      style="color: var(--gk-teal);"
+                      title="在左侧工程目录中定位此文件"
+                      @click.stop="locateInFileTree(f.path)"
                     >
-                      永不提交
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="8" r="4.5" />
+                        <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                        <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                      </svg>
                     </button>
                     <button
+                      v-if="f.conflicted"
                       type="button"
-                      class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
-                      style="color: var(--gk-red);"
-                      title="丢弃此文件改动"
-                      @click.stop="emit('requestDiscardFiles', [f.path])"
+                      class="px-2 py-0.5 rounded text-xs font-medium cursor-pointer"
+                      style="background: rgba(229,83,75,0.2); border: 1px solid rgba(229,83,75,0.65); color: #ff9b95;"
+                      @click.stop="ws.openConflictResolver(f.path)"
                     >
-                      丢弃
+                      解决
                     </button>
+                    <template v-else>
+                      <button
+                        type="button"
+                        class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
+                        style="color: var(--gk-amber);"
+                        title="移入「永不提交文件」"
+                        @click.stop="ws.addNeverCommitFile(f.path)"
+                      >
+                        永不提交
+                      </button>
+                      <button
+                        type="button"
+                        class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
+                        style="color: var(--gk-red);"
+                        title="丢弃此文件改动"
+                        @click.stop="emit('requestDiscardFiles', [f.path])"
+                      >
+                        丢弃
+                      </button>
+                    </template>
                   </div>
                 </div>
               </div>
@@ -752,6 +783,20 @@ function abortConflict() {
                 <div class="flex items-center gap-1 shrink-0">
                   <button
                     type="button"
+                    class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                    :class="tab.openedFile === f.path ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                    style="color: var(--gk-teal);"
+                    title="在左侧工程目录中定位此文件"
+                    @click.stop="locateInFileTree(f.path)"
+                  >
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                      <circle cx="8" cy="8" r="4.5" />
+                      <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                      <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
                     class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 hover:bg-[var(--gk-hover)] cursor-pointer"
                     style="color: var(--gk-amber);"
                     title="移入「永不提交文件」"
@@ -788,6 +833,7 @@ function abortConflict() {
                   v-for="f in grp.files"
                   :key="`utree-${f.path}`"
                   class="group mx-1.5 pl-14 pr-2 py-1.5 rounded-md flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
+                  :style="tab.openedFile === f.path ? 'background: var(--gk-select);' : ''"
                   @click="ws.openDiffView(f.path, 'unstaged')"
                 >
                   <span class="flex items-center gap-2 min-w-0">
@@ -809,6 +855,20 @@ function abortConflict() {
                     </span>
                   </span>
                   <div class="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                      :class="tab.openedFile === f.path ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                      style="color: var(--gk-teal);"
+                      title="在左侧工程目录中定位此文件"
+                      @click.stop="locateInFileTree(f.path)"
+                    >
+                      <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                        <circle cx="8" cy="8" r="4.5" />
+                        <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                        <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                      </svg>
+                    </button>
                     <button
                       type="button"
                       class="px-1.5 py-0.5 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
@@ -896,6 +956,20 @@ function abortConflict() {
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                  :class="tab.openedFile === item.path ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                  style="color: var(--gk-teal);"
+                  title="在左侧工程目录中定位此文件"
+                  @click.stop="locateInFileTree(item.path)"
+                >
+                  <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <circle cx="8" cy="8" r="4.5" />
+                    <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                    <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                  </svg>
+                </button>
                 <span v-if="!item.change" class="text-xs px-1" style="color: var(--gk-dim);">
                   无改动
                 </span>
@@ -1207,19 +1281,35 @@ function abortConflict() {
           <div class="text-xs font-medium mb-1.5" style="color: var(--gk-muted);">
             改动文件 ({{ tab.selectedCommitFiles.length }})
           </div>
-          <button
+          <div
             v-for="cf in tab.selectedCommitFiles"
             :key="cf.path"
-            type="button"
-            class="w-full text-left px-2.5 py-1.5 rounded font-mono-code text-[13px] flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
+            role="button"
+            tabindex="0"
+            class="group w-full text-left px-2.5 py-1.5 rounded font-mono-code text-[13px] flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer"
             :style="tab.openedFile === cf.path && tab.openedDiffMode === 'commit' ? 'background: var(--gk-select);' : ''"
             @click="ws.openDiffView(cf.path, 'commit', selectedCommit!.hash)"
+            @keydown.enter.prevent="ws.openDiffView(cf.path, 'commit', selectedCommit!.hash)"
           >
             <span class="flex items-center gap-1.5 min-w-0">
               <span :style="{ color: statusMark(cf).color }">{{ statusMark(cf).char }}</span>
               <span class="truncate" style="color: var(--gk-text);">{{ cf.path }}</span>
             </span>
-          </button>
+            <button
+              type="button"
+              class="w-6 h-6 rounded flex items-center justify-center shrink-0 hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+              :class="tab.openedFile === cf.path && tab.openedDiffMode === 'commit' ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+              style="color: var(--gk-teal);"
+              title="在左侧工程目录中定位此文件"
+              @click.stop="locateInFileTree(cf.path)"
+            >
+              <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <circle cx="8" cy="8" r="4.5" />
+                <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+              </svg>
+            </button>
+          </div>
         </div>
       </div>
     </template>
@@ -1299,11 +1389,12 @@ function abortConflict() {
           >
             未检测到此储藏包含的文件差异
           </div>
-          <button
+          <div
             v-for="cf in tab.selectedStashFiles"
             :key="cf.path"
-            type="button"
-            class="w-full text-left px-2 py-1.5 rounded flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer transition-colors"
+            role="button"
+            tabindex="0"
+            class="group w-full text-left px-2 py-1.5 rounded flex items-center justify-between gap-2 hover:bg-[var(--gk-hover)] cursor-pointer transition-colors"
             :style="
               tab.openedFile === cf.path && tab.openedDiffMode === 'stash' && tab.openedDiffCommitHash === selectedStash.ref
                 ? 'background: var(--gk-select);'
@@ -1311,6 +1402,7 @@ function abortConflict() {
             "
             :title="cf.path"
             @click="ws.openDiffView(cf.path, 'stash', selectedStash!.ref)"
+            @keydown.enter.prevent="ws.openDiffView(cf.path, 'stash', selectedStash!.ref)"
           >
             <span class="flex items-center gap-2 min-w-0">
               <span
@@ -1329,13 +1421,29 @@ function abortConflict() {
                 {{ fileParentHint(cf.path) }}
               </span>
             </span>
-            <span
-              class="font-mono-code text-[11px] shrink-0"
-              :style="{ color: statusMark(cf).color }"
-            >
-              {{ cf.status === '??' ? '未跟踪' : statusMark(cf).char }}
+            <span class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                class="w-6 h-6 rounded flex items-center justify-center hover:bg-[var(--gk-inset)] cursor-pointer transition-opacity"
+                :class="tab.openedFile === cf.path && tab.openedDiffMode === 'stash' ? 'opacity-85 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'"
+                style="color: var(--gk-teal);"
+                title="在左侧工程目录中定位此文件"
+                @click.stop="locateInFileTree(cf.path)"
+              >
+                <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <circle cx="8" cy="8" r="4.5" />
+                  <circle cx="8" cy="8" r="1.4" fill="currentColor" stroke="none" />
+                  <path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2" />
+                </svg>
+              </button>
+              <span
+                class="font-mono-code text-[11px] shrink-0"
+                :style="{ color: statusMark(cf).color }"
+              >
+                {{ cf.status === '??' ? '未跟踪' : statusMark(cf).char }}
+              </span>
             </span>
-          </button>
+          </div>
         </div>
       </div>
     </template>

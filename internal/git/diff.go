@@ -25,8 +25,14 @@ func validateRelDiffPath(filePath string) (string, error) {
 	return filepath.ToSlash(cleaned), nil
 }
 
-// GetDiff parses unified diff for unstaged working tree, staged index, or historical commit files.
+// GetDiff parses unified diff for unstaged working tree, staged index, or historical commit files using 3 context lines.
 func GetDiff(ctx context.Context, repoPath, filePath, mode, commitHash string) (FileDiffResult, error) {
+	return GetDiffWithContext(ctx, repoPath, filePath, mode, commitHash, 3)
+}
+
+// GetDiffWithContext parses unified diff with a configurable number of context lines.
+// Pass a large value (e.g. 999999) to include full file context around all changes.
+func GetDiffWithContext(ctx context.Context, repoPath, filePath, mode, commitHash string, contextLines int) (FileDiffResult, error) {
 	res := FileDiffResult{
 		Path:  filePath,
 		Hunks: []DiffHunk{},
@@ -36,17 +42,21 @@ func GetDiff(ctx context.Context, repoPath, filePath, mode, commitHash string) (
 	if err != nil {
 		return res, err
 	}
+	if contextLines < 0 {
+		contextLines = 3
+	}
+	unifiedArg := fmt.Sprintf("--unified=%d", contextLines)
 
 	var args []string
 	switch mode {
 	case "staged":
 		res.Status = "M"
-		args = []string{"diff", "--cached", "--no-color", "--unified=3", "--", safeRel}
+		args = []string{"diff", "--cached", "--no-color", unifiedArg, "--", safeRel}
 	case "commit":
 		res.Status = "M"
-		args = []string{"show", "--first-parent", "--no-color", "--format=", "--unified=3", commitHash, "--", safeRel}
+		args = []string{"show", "--first-parent", "--no-color", "--format=", unifiedArg, commitHash, "--", safeRel}
 	case "stash":
-		return getStashFileDiff(ctx, repoPath, safeRel, commitHash)
+		return getStashFileDiff(ctx, repoPath, safeRel, commitHash, contextLines)
 	default: // "unstaged"
 		res.Status = "M"
 		// Check if file is untracked
@@ -59,12 +69,12 @@ func GetDiff(ctx context.Context, repoPath, filePath, mode, commitHash string) (
 		if mErr == nil && strings.TrimSpace(unmergedOut) != "" {
 			res.Status = "U"
 			if _, _, _, hErr := RunGit(ctx, repoPath, "rev-parse", "--verify", "HEAD"); hErr == nil {
-				args = []string{"diff", "HEAD", "--no-color", "--unified=3", "--", safeRel}
+				args = []string{"diff", "HEAD", "--no-color", unifiedArg, "--", safeRel}
 			} else {
 				return synthesizeUntrackedDiff(repoPath, safeRel)
 			}
 		} else {
-			args = []string{"diff", "--no-color", "--unified=3", "--", safeRel}
+			args = []string{"diff", "--no-color", unifiedArg, "--", safeRel}
 		}
 	}
 
@@ -72,12 +82,16 @@ func GetDiff(ctx context.Context, repoPath, filePath, mode, commitHash string) (
 	if err != nil {
 		return res, err
 	}
+	if len(out) > maxDiffTextBytes {
+		res.TooLarge = true
+		return res, nil
+	}
 
 	parseUnifiedDiff(out, &res)
 	return res, nil
 }
 
-func getStashFileDiff(ctx context.Context, repoPath, safeRel, stashRef string) (FileDiffResult, error) {
+func getStashFileDiff(ctx context.Context, repoPath, safeRel, stashRef string, contextLines int) (FileDiffResult, error) {
 	res := FileDiffResult{
 		Path:   safeRel,
 		Status: "M",
@@ -87,9 +101,17 @@ func getStashFileDiff(ctx context.Context, repoPath, safeRel, stashRef string) (
 	if ref == "" || strings.HasPrefix(ref, "-") {
 		return res, errors.New("无效的储藏引用")
 	}
+	if contextLines < 0 {
+		contextLines = 3
+	}
+	unifiedArg := fmt.Sprintf("--unified=%d", contextLines)
 
-	out, _, _, err := RunGit(ctx, repoPath, "diff", "--no-color", "--unified=3", ref+"^1", ref, "--", safeRel)
+	out, _, _, err := RunGit(ctx, repoPath, "diff", "--no-color", unifiedArg, ref+"^1", ref, "--", safeRel)
 	if err == nil && out != "" {
+		if len(out) > maxDiffTextBytes {
+			res.TooLarge = true
+			return res, nil
+		}
 		parseUnifiedDiff(out, &res)
 		return res, nil
 	}

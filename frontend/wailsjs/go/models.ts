@@ -1427,6 +1427,8 @@ export namespace proxy {
 	    errorMessage?: string;
 	    imported: boolean;
 	    clientAddr?: string;
+	    appName?: string;
+	    processPid?: number;
 	    sslPinningSuspected?: boolean;
 	    upstreamTLSError?: boolean;
 	    queryParams: KeyValue[];
@@ -1481,6 +1483,8 @@ export namespace proxy {
 	        this.errorMessage = source["errorMessage"];
 	        this.imported = source["imported"];
 	        this.clientAddr = source["clientAddr"];
+	        this.appName = source["appName"];
+	        this.processPid = source["processPid"];
 	        this.sslPinningSuspected = source["sslPinningSuspected"];
 	        this.upstreamTLSError = source["upstreamTLSError"];
 	        this.queryParams = this.convertValues(source["queryParams"], KeyValue);
@@ -1547,6 +1551,8 @@ export namespace proxy {
 	    hasError: boolean;
 	    imported: boolean;
 	    clientAddr?: string;
+	    appName?: string;
+	    processPid?: number;
 	    sslPinningSuspected?: boolean;
 	    upstreamTLSError?: boolean;
 	
@@ -1577,6 +1583,8 @@ export namespace proxy {
 	        this.hasError = source["hasError"];
 	        this.imported = source["imported"];
 	        this.clientAddr = source["clientAddr"];
+	        this.appName = source["appName"];
+	        this.processPid = source["processPid"];
 	        this.sslPinningSuspected = source["sslPinningSuspected"];
 	        this.upstreamTLSError = source["upstreamTLSError"];
 	    }
@@ -1757,6 +1765,8 @@ export namespace proxy {
 	    breakpointTimeoutSec: number;
 	    maxEntries: number;
 	    maxBodyBytes: number;
+	    appFilterMode: string;
+	    selectedApps: string[];
 	    ruleGroups: RuleGroup[];
 	
 	    static createFrom(source: any = {}) {
@@ -1780,6 +1790,8 @@ export namespace proxy {
 	        this.breakpointTimeoutSec = source["breakpointTimeoutSec"];
 	        this.maxEntries = source["maxEntries"];
 	        this.maxBodyBytes = source["maxBodyBytes"];
+	        this.appFilterMode = source["appFilterMode"];
+	        this.selectedApps = source["selectedApps"];
 	        this.ruleGroups = this.convertValues(source["ruleGroups"], RuleGroup);
 	    }
 	

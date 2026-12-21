@@ -6,6 +6,7 @@ import { useWorkspaceStore } from './stores/workspace'
 import { useTerminalStore } from './stores/terminal'
 import { useProxyStore } from './stores/proxy'
 import { isCopyRelPathShortcut, isModPressed, isProjectSearchShortcut, modKeyLabel } from './utils/platform'
+import { pruneNestedPaths } from './utils/fileTreeClipboard'
 
 import TopRepoTabs from './components/TopRepoTabs.vue'
 import MainToolbar from './components/MainToolbar.vue'
@@ -550,24 +551,82 @@ async function submitFileOpModal() {
 }
 
 function requestDeleteEntry(relPath: string, isDir: boolean) {
+  requestDeleteEntries([{ relPath, isDir }])
+}
+
+function requestDeleteEntries(entries: Array<{ relPath: string; isDir: boolean }>) {
   const repo = ws.activeRepoPath
-  if (!repo || !relPath) return
+  if (!repo || entries.length === 0) return
+
+  const byPath = new Map<string, { relPath: string; isDir: boolean }>()
+  for (const item of entries) {
+    if (item.relPath) {
+      byPath.set(item.relPath, item)
+    }
+  }
+  const keptPaths = pruneNestedPaths(Array.from(byPath.keys()))
+  const targets = keptPaths.map((p) => byPath.get(p)!).filter(Boolean)
+  if (targets.length === 0) return
+
+  if (targets.length === 1) {
+    const [{ relPath, isDir }] = targets
+    openConfirm({
+      title: isDir ? `删除文件夹 ${relPath}` : `删除文件 ${relPath}`,
+      message: isDir
+        ? `确定永久删除文件夹「${relPath}」及其内部所有文件吗？\n删除后未提交的内容将无法找回。`
+        : `确定永久删除文件「${relPath}」吗？\n删除后未提交的内容将无法找回。`,
+      confirmLabel: isDir ? '确认删除文件夹' : '确认删除文件',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api.deleteEntry(repo, relPath)
+          ws.handleDeletedTreePath(relPath)
+          ws.bumpFileTree()
+          await ws.refreshRepo(repo, true)
+          ws.showNotice({ type: 'success', message: `已删除 ${relPath}` })
+        } catch (err) {
+          ws.showNotice({ type: 'error', message: `删除失败：${err instanceof Error ? err.message : String(err)}` })
+        }
+      }
+    })
+    return
+  }
+
+  const hasDirs = targets.some((t) => t.isDir)
+  const previewLines = targets.slice(0, 8).map((t) => `• ${t.relPath}${t.isDir ? '/' : ''}`)
+  if (targets.length > 8) {
+    previewLines.push(`… 等共 ${targets.length} 项`)
+  }
   openConfirm({
-    title: isDir ? `删除文件夹 ${relPath}` : `删除文件 ${relPath}`,
-    message: isDir
-      ? `确定永久删除文件夹「${relPath}」及其内部所有文件吗？\n删除后未提交的内容将无法找回。`
-      : `确定永久删除文件「${relPath}」吗？\n删除后未提交的内容将无法找回。`,
-    confirmLabel: isDir ? '确认删除文件夹' : '确认删除文件',
+    title: `删除已选的 ${targets.length} 个项目`,
+    message: `确定永久删除以下 ${targets.length} 个项目${hasDirs ? '（含文件夹及其内部所有文件）' : ''}吗？\n\n${previewLines.join('\n')}\n\n删除后未提交的内容将无法找回。`,
+    confirmLabel: `确认删除 (${targets.length} 项)`,
     danger: true,
     onConfirm: async () => {
-      try {
-        await api.deleteEntry(repo, relPath)
-        ws.handleDeletedTreePath(relPath)
+      let deletedCount = 0
+      const errors: string[] = []
+      for (const item of targets) {
+        try {
+          await api.deleteEntry(repo, item.relPath)
+          ws.handleDeletedTreePath(item.relPath)
+          deletedCount++
+        } catch (err) {
+          errors.push(`${item.relPath}: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+      if (deletedCount > 0) {
         ws.bumpFileTree()
         await ws.refreshRepo(repo, true)
-        ws.showNotice({ type: 'success', message: `已删除 ${relPath}` })
-      } catch (err) {
-        ws.showNotice({ type: 'error', message: `删除失败：${err instanceof Error ? err.message : String(err)}` })
+      }
+      if (errors.length === 0) {
+        ws.showNotice({ type: 'success', message: `已删除 ${deletedCount} 个项目` })
+      } else if (deletedCount > 0) {
+        ws.showNotice({
+          type: 'warning',
+          message: `已删除 ${deletedCount} 项，${errors.length} 项失败：${errors[0]}`
+        })
+      } else {
+        ws.showNotice({ type: 'error', message: `删除失败：${errors[0]}` })
       }
     }
   })
@@ -1221,6 +1280,7 @@ async function runSuggestedAuthCommand() {
               @request-create-folder="openCreateFolderModal"
               @request-rename-entry="openRenameEntryModal"
               @request-delete-entry="requestDeleteEntry"
+              @request-delete-entries="requestDeleteEntries"
             />
             <div
               class="w-1.5 -mx-0.5 z-10 shrink-0 cursor-col-resize transition-colors select-none hover:bg-[var(--gk-blue)]/40"

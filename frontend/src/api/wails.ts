@@ -405,8 +405,16 @@ export const getCommitGraphPage = (repoPath: string, filter: GraphFilter): Promi
 export const getCommitFiles = (repoPath: string, hash: string): Promise<ChangedFile[]> =>
   AppBindings.GetCommitFiles(repoPath, hash)
 
-export const getDiff = (repoPath: string, filePath: string, mode: string, commitHash: string): Promise<FileDiffResult> =>
-  AppBindings.GetDiff(repoPath, filePath, mode, commitHash)
+export const getDiff = (
+  repoPath: string,
+  filePath: string,
+  mode: string,
+  commitHash: string,
+  contextLines?: number
+): Promise<FileDiffResult> =>
+  typeof contextLines === 'number' && contextLines !== 3
+    ? AppBindings.GetDiffWithContext(repoPath, filePath, mode, commitHash, contextLines)
+    : AppBindings.GetDiff(repoPath, filePath, mode, commitHash)
 
 export const previewPush = (repoPath: string, remote: string): Promise<PushPreview> =>
   AppBindings.PreviewPush(repoPath, remote)
@@ -880,6 +888,8 @@ export interface ProxyConfig {
   breakpointTimeoutSec: number
   maxEntries: number
   maxBodyBytes: number
+  appFilterMode: 'all' | 'selected_only' | string
+  selectedApps: string[]
   ruleGroups: ProxyRuleGroup[]
 }
 
@@ -933,6 +943,8 @@ export interface ProxyEntrySummary {
   hasError: boolean
   imported: boolean
   clientAddr?: string
+  appName?: string
+  processPid?: number
   sslPinningSuspected?: boolean
   upstreamTLSError?: boolean
 }
@@ -961,6 +973,8 @@ export interface ProxyEntryDetail {
   errorMessage?: string
   imported: boolean
   clientAddr?: string
+  appName?: string
+  processPid?: number
   sslPinningSuspected?: boolean
   upstreamTLSError?: boolean
   queryParams: ProxyKeyValue[]
@@ -1140,6 +1154,12 @@ export const proxyPickLocalFile = (): Promise<string> =>
 
 export const proxyPickLocalDir = (): Promise<string> =>
   AppBindings.ProxyPickLocalDir()
+
+export const proxyListRunningApps = (): Promise<string[]> =>
+  AppBindings.ProxyListRunningApps()
+
+export const proxyUpdateAppFilter = (mode: string, apps: string[]): Promise<void> =>
+  AppBindings.ProxyUpdateAppFilter(mode, apps)
 
 function safeEventsOn<T>(eventName: string, handler: (payload: T) => void): () => void {
   try {

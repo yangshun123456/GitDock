@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -352,5 +353,50 @@ func TestGetDiff_UntrackedSymlinkAndTraversalGuard(t *testing.T) {
 
 	if _, err := GetDiff(context.Background(), dir, "../secret.txt", "unstaged", ""); err == nil {
 		t.Fatalf("expected traversal error for ../secret.txt")
+	}
+}
+
+func TestGetDiffWithContext_FullFile(t *testing.T) {
+	dir := t.TempDir()
+	initTestRepo(t, dir)
+
+	var origLines []string
+	for i := 1; i <= 30; i++ {
+		origLines = append(origLines, fmt.Sprintf("line-%02d", i))
+	}
+	_ = os.WriteFile(filepath.Join(dir, "sample.txt"), []byte(strings.Join(origLines, "\n")+"\n"), 0o644)
+	runTestGit(t, dir, "add", "sample.txt")
+	runTestGit(t, dir, "commit", "-m", "init")
+
+	modLines := append([]string{}, origLines...)
+	modLines[4] = "line-05-changed"
+	_ = os.WriteFile(filepath.Join(dir, "sample.txt"), []byte(strings.Join(modLines, "\n")+"\n"), 0o644)
+
+	compact, err := GetDiffWithContext(context.Background(), dir, "sample.txt", "unstaged", "", 3)
+	if err != nil {
+		t.Fatalf("compact diff error: %v", err)
+	}
+	if len(compact.Hunks) != 1 || len(compact.Hunks[0].Lines) >= 20 {
+		t.Fatalf("expected compact diff to omit distant lines, got %d hunks / %d lines", len(compact.Hunks), len(compact.Hunks[0].Lines))
+	}
+
+	full, err := GetDiffWithContext(context.Background(), dir, "sample.txt", "unstaged", "", 999999)
+	if err != nil {
+		t.Fatalf("full diff error: %v", err)
+	}
+	if len(full.Hunks) != 1 {
+		t.Fatalf("expected 1 hunk for full diff, got %d", len(full.Hunks))
+	}
+	hasFirst, hasLast := false, false
+	for _, l := range full.Hunks[0].Lines {
+		if l.Content == "line-01" {
+			hasFirst = true
+		}
+		if l.Content == "line-30" {
+			hasLast = true
+		}
+	}
+	if !hasFirst || !hasLast {
+		t.Fatalf("expected full diff to include both line-01 and line-30, got first=%v last=%v", hasFirst, hasLast)
 	}
 }
