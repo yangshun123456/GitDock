@@ -85,6 +85,7 @@ type GraphPageResult struct {
 type RepoSnapshot struct {
 	RepoPath       string          `json:"repoPath"`
 	RepoName       string          `json:"repoName"`
+	NotGitRepo     bool            `json:"notGitRepo,omitempty"`
 	CurrentBranch  string          `json:"currentBranch"`
 	IsDetached     bool            `json:"isDetached"`
 	IsEmpty        bool            `json:"isEmpty"`

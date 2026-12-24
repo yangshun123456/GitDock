@@ -70,13 +70,14 @@ const items = computed<PaletteEntry[]>(() => {
 
   for (const rp of ws.openRepos) {
     const tab = ws.repoTabs[rp]
+    const isNonGit = Boolean(tab?.snapshot?.notGitRepo)
     const br = tab?.snapshot?.currentBranch || ''
     const ch = tab?.snapshot?.changes.length || 0
     list.push({
       kind: 'open',
-      badge: '已打开',
+      badge: isNonGit ? '文件夹' : '已打开',
       title: tab?.repoName || rp.split('/').pop() || rp,
-      subtitle: `${br ? `${br} · ` : ''}${ch} 改动 · ${rp}`,
+      subtitle: isNonGit ? `普通文件夹 · ${rp}` : `${br ? `${br} · ` : ''}${ch} 改动 · ${rp}`,
       run: () => ws.switchRepo(rp)
     })
   }

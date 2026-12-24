@@ -77,7 +77,7 @@ function handleTitlebarDblClick(ev: MouseEvent) {
             ? 'background: var(--gk-toolbar); color: var(--gk-text); border: 1px solid var(--gk-border); border-bottom-color: var(--gk-toolbar); font-weight: 600;'
             : 'background: transparent; color: var(--gk-muted); border: 1px solid transparent;'
         "
-        :title="path"
+        :title="ws.repoTabs[path]?.snapshot?.notGitRepo ? `${path}（普通文件夹 · 未初始化 Git）` : path"
         @click="ws.switchRepo(path); emit('closeSettings')"
       >
         <span
@@ -117,7 +117,7 @@ function handleTitlebarDblClick(ev: MouseEvent) {
       type="button"
       class="wails-no-drag self-center ml-0.5 p-1.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer shrink-0"
       style="color: var(--gk-muted);"
-      :title="`添加或导入本地仓库 (${mod}+P)`"
+      :title="`添加或导入本地仓库/文件夹 (${mod}+P)`"
       @click="emit('openPalette')"
     >
       <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">

@@ -1348,8 +1348,8 @@ async function runSuggestedAuthCommand() {
             />
           </main>
 
-          <!-- Right Git Panel: ONLY shown in Git view when AI drawer is closed -->
-          <template v-if="ws.rightVisible && activeView === 'git' && !aiModalOpen">
+          <!-- Right Git Panel: ONLY shown in Git view for Git repos when AI drawer is closed -->
+          <template v-if="ws.rightVisible && activeView === 'git' && !aiModalOpen && !snap?.notGitRepo">
             <div
               class="w-1.5 -mx-0.5 z-10 shrink-0 cursor-col-resize transition-colors select-none hover:bg-[var(--gk-blue)]/40"
               :style="draggingPanelSide === 'right' ? { background: 'rgba(76, 139, 245, 0.55)' } : undefined"
@@ -1429,6 +1429,9 @@ async function runSuggestedAuthCommand() {
           @click="ws.toggleGitLog(true)"
         >
           {{ ws.latestActionGitLog.command }}
+        </span>
+        <span v-else-if="snap?.notGitRepo" class="font-mono-code truncate" style="color: var(--gk-amber);">
+          普通文件夹模式（未初始化 Git）· {{ ws.activeRepoPath }}
         </span>
         <span v-else class="font-mono-code truncate">{{ ws.activeRepoPath || '未选择仓库' }}</span>
         <template v-if="tab?.lastSwitchMs && !ws.latestActionGitLog">

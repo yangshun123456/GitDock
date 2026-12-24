@@ -29,6 +29,7 @@ const showPullMenu = ref(false)
 const snap = computed(() => ws.activeSnapshot)
 const tab = computed(() => ws.activeTab)
 const activeView = computed(() => tab.value?.activeView || 'git')
+const isNonGit = computed(() => Boolean(snap.value?.notGitRepo))
 
 function closeDropdowns() {
   showBranchMenu.value = false
@@ -123,19 +124,21 @@ function toggleCodeView() {
       <span class="self-end pb-0.5" style="color: var(--gk-dim); font-size: var(--ui-font-lg);">›</span>
 
       <div class="min-w-0 relative">
-        <div class="leading-tight" style="color: var(--gk-dim); font-size: var(--ui-font-xs);">分支</div>
+        <div class="leading-tight" style="color: var(--gk-dim); font-size: var(--ui-font-xs);">{{ isNonGit ? '模式' : '分支' }}</div>
         <button
           type="button"
-          class="flex items-center gap-1 font-mono-code font-medium truncate cursor-pointer hover:opacity-85"
-          style="color: var(--gk-text); font-size: var(--ui-font);"
+          class="flex items-center gap-1 font-mono-code font-medium truncate cursor-pointer hover:opacity-85 disabled:opacity-60 disabled:cursor-default"
+          :style="{ color: isNonGit ? 'var(--gk-amber)' : 'var(--gk-text)', fontSize: 'var(--ui-font)' }"
+          :disabled="isNonGit"
+          :title="isNonGit ? '普通文件夹模式（未初始化 Git）' : '切换本地分支'"
           @click.stop="showBranchMenu = !showBranchMenu; showPullMenu = false"
         >
-          <span class="truncate max-w-[180px]">{{ snap?.currentBranch || '—' }}</span>
-          <ChevronIcon :expanded="true" size="sm" style="color: var(--gk-muted);" />
+          <span class="truncate max-w-[180px]">{{ isNonGit ? '未启用 Git' : snap?.currentBranch || '—' }}</span>
+          <ChevronIcon v-if="!isNonGit" :expanded="true" size="sm" style="color: var(--gk-muted);" />
         </button>
 
         <div
-          v-if="showBranchMenu && snap"
+          v-if="showBranchMenu && snap && !isNonGit"
           class="absolute left-0 top-full mt-1.5 w-68 rounded-lg border shadow-xl z-40 py-1 max-h-72 overflow-y-auto"
           style="background: var(--gk-right); border-color: var(--gk-border);"
           @click.stop
@@ -172,9 +175,9 @@ function toggleCodeView() {
     <div class="flex items-center gap-1.5 shrink-0 overflow-visible">
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
-        :disabled="!tab || ws.busyOp"
-        title="软撤销上次本地提交 (git reset --soft HEAD~1)"
+        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-default"
+        :disabled="!tab || ws.busyOp || isNonGit"
+        :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : '软撤销上次本地提交 (git reset --soft HEAD~1)'"
         @click="emit('requestSoftUndo')"
       >
         <span class="leading-tight font-medium" style="color: var(--gk-muted); font-size: var(--ui-font-sm);">撤销</span>
@@ -187,9 +190,9 @@ function toggleCodeView() {
       <div class="relative flex items-stretch shrink-0">
         <button
           type="button"
-          class="flex flex-col items-center justify-center pl-3 pr-1.5 py-1 rounded-l-md hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
-          :disabled="!tab || ws.busyOp"
-          :title="`当前默认：${currentPullOption.label} (${currentPullOption.cmd})`"
+          class="flex flex-col items-center justify-center pl-3 pr-1.5 py-1 rounded-l-md hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-default"
+          :disabled="!tab || ws.busyOp || isNonGit"
+          :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : `当前默认：${currentPullOption.label} (${currentPullOption.cmd})`"
           @click="handlePrimaryPull"
         >
           <span class="leading-tight font-medium whitespace-nowrap" style="color: var(--gk-muted); font-size: var(--ui-font-sm);">
@@ -220,9 +223,10 @@ function toggleCodeView() {
         </button>
         <button
           type="button"
-          class="px-1.5 rounded-r-md hover:bg-[var(--gk-hover)] cursor-pointer flex items-center"
+          class="px-1.5 rounded-r-md hover:bg-[var(--gk-hover)] cursor-pointer flex items-center disabled:opacity-40 disabled:cursor-default"
           style="color: var(--gk-muted);"
-          title="选择拉取策略或设置默认方式"
+          :disabled="!tab || ws.busyOp || isNonGit"
+          :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : '选择拉取策略或设置默认方式'"
           @click.stop="showPullMenu = !showPullMenu; showBranchMenu = false"
         >
           <ChevronIcon :expanded="true" size="sm" />
@@ -289,12 +293,14 @@ function toggleCodeView() {
 
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
-        :disabled="!tab || ws.busyOp"
+        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-default"
+        :disabled="!tab || ws.busyOp || isNonGit"
         :title="
-          snap && snap.ahead > 0
-            ? `有 ${snap.ahead} 条本地提交待推送（点击预览并推送）`
-            : '预览提交并推送到远端（新分支自动关联上游）'
+          isNonGit
+            ? '当前为普通文件夹模式，初始化 Git 后可用'
+            : snap && snap.ahead > 0
+              ? `有 ${snap.ahead} 条本地提交待推送（点击预览并推送）`
+              : '预览提交并推送到远端（新分支自动关联上游）'
         "
         @click="emit('requestPush')"
       >
@@ -325,9 +331,9 @@ function toggleCodeView() {
 
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
-        :disabled="!tab || ws.busyOp"
-        title="从当前提交新建分支"
+        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-default"
+        :disabled="!tab || ws.busyOp || isNonGit"
+        :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : '从当前提交新建分支'"
         @click="emit('openCreateBranch')"
       >
         <span class="leading-tight font-medium" style="color: var(--gk-muted); font-size: var(--ui-font-sm);">分支</span>
@@ -339,9 +345,9 @@ function toggleCodeView() {
 
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
-        :disabled="!tab || ws.busyOp"
-        title="储藏当前工作区改动 (git stash push)"
+        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-default"
+        :disabled="!tab || ws.busyOp || isNonGit"
+        :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : '储藏当前工作区改动 (git stash push)'"
         @click="handleStash"
       >
         <span class="leading-tight font-medium" style="color: var(--gk-muted); font-size: var(--ui-font-sm);">储藏</span>
@@ -352,9 +358,9 @@ function toggleCodeView() {
 
       <button
         type="button"
-        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40"
-        :disabled="!tab || ws.busyOp || !snap?.stashes.length"
-        title="弹出最近一次储藏 (git stash pop)"
+        class="flex flex-col items-center justify-center px-3 py-1 rounded-md hover:bg-[var(--gk-hover)] cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-default"
+        :disabled="!tab || ws.busyOp || isNonGit || !snap?.stashes.length"
+        :title="isNonGit ? '当前为普通文件夹模式，初始化 Git 后可用' : '弹出最近一次储藏 (git stash pop)'"
         @click="handlePop"
       >
         <span class="leading-tight font-medium" style="color: var(--gk-muted); font-size: var(--ui-font-sm);">弹出</span>
@@ -524,7 +530,7 @@ function toggleCodeView() {
         </svg>
       </button>
       <button
-        v-if="activeView === 'git'"
+        v-if="activeView === 'git' && !isNonGit"
         type="button"
         class="p-2 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
         :style="{ color: ws.rightVisible && !props.aiOpen ? 'var(--gk-teal)' : 'var(--gk-muted)' }"

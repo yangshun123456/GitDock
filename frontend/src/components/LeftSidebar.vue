@@ -1172,6 +1172,34 @@ onBeforeUnmount(() => {
 
     <!-- GIT REFERENCES TREE -->
     <template v-if="ws.leftTab === 'git'">
+      <div
+        v-if="snap?.notGitRepo"
+        class="flex-1 flex flex-col items-center justify-center p-4 text-center gap-3"
+      >
+        <div class="text-[13px] font-semibold" style="color: var(--gk-text);">未初始化 Git 仓库</div>
+        <div class="text-xs leading-relaxed" style="color: var(--gk-muted);">
+          当前处于普通文件夹模式，文件浏览、编辑、预览、搜索和终端均可正常使用。
+        </div>
+        <button
+          type="button"
+          class="w-full px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer disabled:opacity-50"
+          style="background: var(--gk-blue); color: #fff;"
+          :disabled="ws.busyOp"
+          @click="ws.initCurrentRepo()"
+        >
+          初始化 Git 仓库 (git init)
+        </button>
+        <button
+          type="button"
+          class="w-full px-3 py-1.5 rounded-md border text-xs hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="border-color: var(--gk-border); color: var(--gk-text);"
+          @click="switchLeftMode('files')"
+        >
+          切换到工程文件
+        </button>
+      </div>
+
+      <template v-else>
       <div class="px-2.5 py-2 space-y-1.5 border-b" style="border-color: var(--gk-divider);">
         <div class="flex items-center justify-between text-xs px-0.5" style="color: var(--gk-muted);">
           <span>共 {{ (snap?.localBranches.length || 0) + (snap?.remoteBranches.length || 0) }} 个分支</span>
@@ -1458,6 +1486,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </div>
+      </template>
     </template>
 
     <!-- JETBRAINS-STYLE PROJECT FILE TREE (matches Image 2) -->
@@ -2277,7 +2306,7 @@ onBeforeUnmount(() => {
           </button>
 
           <button
-            v-if="contextMenu.target.entry && !contextMenu.target.entry.isDir && contextMenuTargetEntries.length <= 1"
+            v-if="contextMenu.target.entry && !contextMenu.target.entry.isDir && contextMenuTargetEntries.length <= 1 && !snap?.notGitRepo"
             type="button"
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="emit('requestFileHistory', contextMenu.target.entry.relPath); closeContextMenu()"

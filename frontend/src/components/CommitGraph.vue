@@ -340,7 +340,48 @@ function onScroll(e: Event) {
 </script>
 
 <template>
-  <div class="flex-1 flex flex-col min-h-0 overflow-hidden" style="background: var(--gk-canvas);">
+  <div
+    v-if="snap?.notGitRepo"
+    class="flex-1 flex flex-col items-center justify-center p-8 text-center gap-4"
+    style="background: var(--gk-canvas); color: var(--gk-text);"
+  >
+    <div
+      class="w-12 h-12 rounded-2xl border flex items-center justify-center"
+      style="background: var(--gk-left); border-color: var(--gk-border); color: var(--gk-amber);"
+    >
+      <svg class="w-6 h-6" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">
+        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.3h4.8A1.5 1.5 0 0 1 14 5.8v5.7A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
+      </svg>
+    </div>
+    <div class="space-y-1.5 max-w-md">
+      <div class="text-base font-semibold">当前打开的是普通文件夹（未启用 Git）</div>
+      <div class="font-mono-code text-xs break-all" style="color: var(--gk-dim);">{{ tab?.repoPath }}</div>
+      <div class="text-[13px] pt-1" style="color: var(--gk-muted);">
+        你可以继续正常浏览、编辑、搜索文件和使用终端；如需提交图谱、分支管理与 Git 历史记录，可一键初始化 Git 仓库。
+      </div>
+    </div>
+    <div class="flex items-center gap-2.5 pt-1">
+      <button
+        type="button"
+        class="px-4 py-1.5 rounded-lg text-[13px] font-medium cursor-pointer disabled:opacity-50"
+        style="background: var(--gk-blue); color: #fff;"
+        :disabled="ws.busyOp"
+        @click="ws.initCurrentRepo()"
+      >
+        初始化 Git 仓库 (git init)
+      </button>
+      <button
+        type="button"
+        class="px-4 py-1.5 rounded-lg border text-[13px] hover:bg-[var(--gk-hover)] cursor-pointer"
+        style="border-color: var(--gk-border); color: var(--gk-text);"
+        @click="ws.setActiveView('code')"
+      >
+        返回工程文件
+      </button>
+    </div>
+  </div>
+
+  <div v-else class="flex-1 flex flex-col min-h-0 overflow-hidden" style="background: var(--gk-canvas);">
     <!-- Graph Search & Filter Bar -->
     <div
       class="px-2.5 py-1.5 flex flex-wrap items-center gap-2 border-b shrink-0 relative z-20"

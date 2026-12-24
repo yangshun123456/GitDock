@@ -49,7 +49,83 @@ func ScanWorkspaceRepos(baseDir string) ([]RepoBrief, error) {
 	return repos, nil
 }
 
+// hasDotGitInAncestors reports whether dir or any parent directory contains a .git entry (directory or worktree file).
+func hasDotGitInAncestors(dir string) bool {
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		cur = filepath.Clean(dir)
+	}
+	for {
+		if _, statErr := os.Stat(filepath.Join(cur, ".git")); statErr == nil {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
+}
+
+// ResolveWorkspaceDir validates dir exists and is a directory.
+// If it belongs to a Git repository, it returns the repository root and isGitRepo=true.
+// Otherwise it returns the cleaned directory path and isGitRepo=false so non-Git folders can open in folder mode.
+func ResolveWorkspaceDir(dir string) (string, bool, error) {
+	cleaned := strings.TrimSpace(dir)
+	if cleaned == "" {
+		return "", false, errors.New("文件夹路径不能为空")
+	}
+	absPath, err := filepath.Abs(cleaned)
+	if err != nil {
+		absPath = filepath.Clean(cleaned)
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		return "", false, errors.New("目标文件夹不存在或无法访问")
+	}
+	if !info.IsDir() {
+		return "", false, errors.New("目标路径不是有效的文件夹")
+	}
+	if hasDotGitInAncestors(absPath) {
+		if root, valErr := ValidateRepoRoot(absPath); valErr == nil {
+			return root, true, nil
+		}
+	}
+	return absPath, false, nil
+}
+
+// InitRepo initializes a new Git repository in dir, preferring "main" as the initial branch.
+func InitRepo(ctx context.Context, dir string) (OpResult, error) {
+	cleaned := strings.TrimSpace(dir)
+	if cleaned == "" {
+		return OpResult{}, errors.New("目录路径不能为空")
+	}
+	info, err := os.Stat(cleaned)
+	if err != nil || !info.IsDir() {
+		return OpResult{}, errors.New("目标路径不是有效的文件夹")
+	}
+	out, stderr, _, initErr := RunGit(ctx, cleaned, "init", "-b", "main")
+	if initErr != nil {
+		// Fallback for older Git versions that do not support `init -b`.
+		out, stderr, _, initErr = RunGit(ctx, cleaned, "init")
+		if initErr != nil {
+			msg := strings.TrimSpace(stderr)
+			if msg == "" {
+				msg = initErr.Error()
+			}
+			return OpResult{Success: false, Code: "error", Message: msg, Stdout: out, Stderr: stderr}, nil
+		}
+	}
+	return OpResult{
+		Success: true,
+		Message: "已初始化 Git 仓库",
+		Stdout:  out,
+		Stderr:  stderr,
+	}, nil
+}
+
 // GetRepoSnapshot concurrently loads full repository metadata and initial graph page.
+// For plain non-Git directories, it returns a clean NotGitRepo snapshot without running failing git commands.
 func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (RepoSnapshot, error) {
 	snap := RepoSnapshot{
 		RepoPath:       repoPath,
@@ -62,6 +138,16 @@ func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (
 		Authors:        []string{},
 		Changes:        []ChangedFile{},
 		Graph:          GraphPageResult{Commits: []CommitNode{}},
+	}
+
+	info, statErr := os.Stat(repoPath)
+	if statErr != nil || !info.IsDir() {
+		return snap, errors.New("目标文件夹不存在或无法访问")
+	}
+	if !hasDotGitInAncestors(repoPath) {
+		snap.NotGitRepo = true
+		snap.State = RepoState{Mode: "normal", ConflictFiles: []string{}}
+		return snap, nil
 	}
 
 	var (

@@ -10,6 +10,8 @@ vi.mock('../api/wails', () => ({
   loadAppState: vi.fn(),
   saveAppState: vi.fn(),
   validateRepoRoot: vi.fn(),
+  resolveWorkspaceDir: vi.fn(),
+  initRepository: vi.fn(),
   isDirectory: vi.fn(),
   getRepoSnapshot: vi.fn(),
   getCommitGraphPage: vi.fn(),
@@ -94,6 +96,14 @@ describe('useWorkspaceStore', () => {
     vi.clearAllMocks()
     vi.mocked(api.saveAppState).mockResolvedValue(undefined)
     vi.mocked(api.validateRepoRoot).mockImplementation(async (p) => p)
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => ({ path: p, isGitRepo: true }))
+    vi.mocked(api.initRepository).mockResolvedValue({
+      success: true,
+      code: '',
+      message: '已初始化 Git 仓库',
+      stdout: '',
+      stderr: ''
+    })
     vi.mocked(api.isDirectory).mockResolvedValue(false)
     vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => makeSnapshot(p, p.split('/').pop() || p))
     vi.mocked(api.readTextFile).mockImplementation(async (_repo, relPath) => ({
@@ -675,16 +685,33 @@ describe('useWorkspaceStore', () => {
 
     // Opening a Git repository directory directly switches/opens that repo
     vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
-    vi.mocked(api.validateRepoRoot).mockResolvedValueOnce('/repos/delta')
+    vi.mocked(api.resolveWorkspaceDir).mockResolvedValueOnce({ path: '/repos/delta', isGitRepo: true })
     await store.openExternalLocation('/repos/delta/')
     expect(store.activeRepoPath).toBe('/repos/delta')
 
-    // Opening a non-Git directory surfaces a warning notice instead of trying readExternalFile
+    // Opening a non-Git directory enters plain folder mode (code view + files sidebar) without error
+    const plainSnap = makeSnapshot('/tmp/plain-folder', 'plain-folder')
+    plainSnap.notGitRepo = true
+    plainSnap.currentBranch = ''
     vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
-    vi.mocked(api.validateRepoRoot).mockRejectedValueOnce(new Error('not a git repository'))
+    vi.mocked(api.resolveWorkspaceDir).mockResolvedValueOnce({ path: '/tmp/plain-folder', isGitRepo: false })
+    vi.mocked(api.getRepoSnapshot).mockResolvedValueOnce(plainSnap)
     await store.openExternalLocation('/tmp/plain-folder')
-    expect(store.notice?.type).toBe('warning')
+    expect(store.activeRepoPath).toBe('/tmp/plain-folder')
+    expect(store.activeTab?.snapshot?.notGitRepo).toBe(true)
+    expect(store.activeTab?.activeView).toBe('code')
+    expect(store.leftTab).toBe('files')
     expect(api.readExternalFile).not.toHaveBeenCalled()
+
+    // Git operations are cleanly guarded in plain folder mode, and initCurrentRepo upgrades it
+    const opMock = vi.fn()
+    expect(await store.runGitOp(opMock)).toBeNull()
+    expect(opMock).not.toHaveBeenCalled()
+    expect(store.notice?.type).toBe('warning')
+
+    await store.initCurrentRepo()
+    expect(api.initRepository).toHaveBeenCalledWith('/tmp/plain-folder')
+    expect(store.activeTab?.snapshot?.notGitRepo).toBeFalsy()
   })
 
   it('shows a helpful notice when opening a standalone external file with no open repos', async () => {

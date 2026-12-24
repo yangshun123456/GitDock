@@ -542,6 +542,7 @@ const imageNaturalSize = ref<{ w: number; h: number } | null>(null)
 const mdImageCache = reactive<Record<string, string>>({})
 
 const isCurrentExternal = computed(() => isExternalFileKey(currentFile.value))
+const isGitDisabled = computed(() => isCurrentExternal.value || Boolean(snap.value?.notGitRepo))
 const currentDisplayPath = computed(() => getExternalFilePath(currentFile.value))
 const externalDropActive = ref(false)
 
@@ -756,7 +757,7 @@ function buildScriptGutterExtension() {
 }
 
 const currentBlameKey = computed(() => {
-  if (!ws.activeRepoPath || !currentFile.value || isCurrentExternal.value) return ''
+  if (!ws.activeRepoPath || !currentFile.value || isGitDisabled.value) return ''
   return `${ws.activeRepoPath}::${currentFile.value}`
 })
 
@@ -803,7 +804,7 @@ async function loadBlameForCurrent(silent = false) {
   const repo = ws.activeRepoPath
   const fp = currentFile.value
   const key = currentBlameKey.value
-  if (!repo || !fp || !key || isCurrentExternal.value) return
+  if (!repo || !fp || !key || isGitDisabled.value) return
 
   const seq = ++blameLoadSeq
   blameLoading.value = true
@@ -868,7 +869,7 @@ function handleEditorContextMenu(e: MouseEvent) {
   if (!cmView || !currentFile.value) return
   const targetEl = e.target as HTMLElement | null
   const isGutter = Boolean(targetEl?.closest('.cm-gutters'))
-  if (isGutter && isCurrentExternal.value) {
+  if (isGutter && isGitDisabled.value) {
     return
   }
 
@@ -892,7 +893,7 @@ function handleEditorContextMenu(e: MouseEvent) {
   const selectedText = sel.from !== sel.to ? cmView.state.sliceDoc(sel.from, sel.to) : ''
 
   const menuW = 264
-  const estH = isGutter ? 210 : isCurrentExternal.value ? 180 : 300
+  const estH = isGutter ? 210 : isGitDisabled.value ? 180 : 300
   const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
   const y = Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
   editorMenu.value = {
@@ -909,7 +910,7 @@ function openFileHistoryFromEditor(initialCommitHash?: string) {
   const fp = currentFile.value
   closeEditorMenu()
   closeBlamePopover()
-  if (!fp || isCurrentExternal.value) return
+  if (!fp || isGitDisabled.value) return
   emit('requestFileHistory', fp, initialCommitHash)
 }
 
@@ -917,7 +918,7 @@ function openRangeHistoryFromEditor(startLine: number, endLine: number) {
   const fp = currentFile.value
   closeEditorMenu()
   closeBlamePopover()
-  if (!fp || isCurrentExternal.value) return
+  if (!fp || isGitDisabled.value) return
   emit('requestRangeHistory', fp, startLine, endLine)
 }
 
@@ -1913,7 +1914,7 @@ const minimapTicks = computed(() => {
             </template>
 
             <button
-              v-if="showCodeEditor && !isCurrentExternal && isBlameActive"
+              v-if="showCodeEditor && !isGitDisabled && isBlameActive"
               type="button"
               class="px-2 py-0.5 rounded text-xs cursor-pointer shrink-0 hover:opacity-90"
               style="border: 1px solid rgba(63,182,198,0.45); background: rgba(63,182,198,0.14); color: var(--gk-teal);"
@@ -1924,7 +1925,7 @@ const minimapTicks = computed(() => {
             </button>
 
             <button
-              v-if="!isCurrentExternal && hasGitChange"
+              v-if="!isGitDisabled && hasGitChange"
               type="button"
               class="px-2.5 py-1 rounded text-xs cursor-pointer"
               style="border: 1px solid var(--gk-blue); color: var(--gk-blue); background: rgba(76,139,245,0.1);"
@@ -2544,7 +2545,7 @@ const minimapTicks = computed(() => {
         <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
 
         <button
-          v-if="tabMenu.filePath && !isExternalFileKey(tabMenu.filePath)"
+          v-if="tabMenu.filePath && !isExternalFileKey(tabMenu.filePath) && !snap?.notGitRepo"
           type="button"
           class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
           @click="openTabHistoryFromMenu"
@@ -2699,7 +2700,7 @@ const minimapTicks = computed(() => {
       </template>
 
       <template v-else>
-        <template v-if="!isCurrentExternal">
+        <template v-if="!isGitDisabled">
           <button
             v-if="editorMenu.selectionRange"
             type="button"

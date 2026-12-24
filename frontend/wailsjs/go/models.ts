@@ -1089,6 +1089,7 @@ export namespace git {
 	export class RepoSnapshot {
 	    repoPath: string;
 	    repoName: string;
+	    notGitRepo?: boolean;
 	    currentBranch: string;
 	    isDetached: boolean;
 	    isEmpty: boolean;
@@ -1113,6 +1114,7 @@ export namespace git {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.repoPath = source["repoPath"];
 	        this.repoName = source["repoName"];
+	        this.notGitRepo = source["notGitRepo"];
 	        this.currentBranch = source["currentBranch"];
 	        this.isDetached = source["isDetached"];
 	        this.isEmpty = source["isEmpty"];
@@ -1212,6 +1214,20 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class WorkspaceDirInfo {
+	    path: string;
+	    isGitRepo: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorkspaceDirInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.isGitRepo = source["isGitRepo"];
+	    }
 	}
 
 }

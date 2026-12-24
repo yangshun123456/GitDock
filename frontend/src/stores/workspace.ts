@@ -298,7 +298,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!targetPath) return
       const tab = this.repoTabs[targetPath]
       const snap = tab?.snapshot
-      if (!tab || !snap || snap.remotes.length === 0 || snap.state.mode !== 'normal') return
+      if (!tab || !snap || snap.notGitRepo || snap.remotes.length === 0 || snap.state.mode !== 'normal') return
       if (this.busyOp || this.autoFetching) return
       const lastAt = this.lastAutoFetchAt[targetPath] || 0
       if (!force && Date.now() - lastAt < 15 * 60 * 1000) return
@@ -430,13 +430,13 @@ export const useWorkspaceStore = defineStore('workspace', {
       const validRepos: string[] = []
       for (const p of saved.openRepos || []) {
         try {
-          const root = await api.validateRepoRoot(p)
-          if (root && !validRepos.includes(root)) {
-            validRepos.push(root)
-            this.repoTabs[root] = createEmptyTabState(root)
+          const info = await api.resolveWorkspaceDir(p)
+          if (info?.path && !validRepos.includes(info.path)) {
+            validRepos.push(info.path)
+            this.repoTabs[info.path] = createEmptyTabState(info.path)
           }
         } catch {
-          // Drop missing or moved repositories silently on restore
+          // Drop missing or inaccessible folders silently on restore
         }
       }
       this.openRepos = validRepos
@@ -561,21 +561,58 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async openRepo(rawPath: string) {
+      const cleaned = rawPath.trim().replace(/[/\\]+$/, '') || rawPath.trim()
+      if (!cleaned) return
       try {
-        const root = await api.validateRepoRoot(rawPath)
-        if (!this.openRepos.includes(root)) {
-          this.openRepos.push(root)
+        const info = await api.resolveWorkspaceDir(cleaned)
+        const target = info.path
+        const existed = Boolean(this.repoTabs[target])
+        if (!this.openRepos.includes(target)) {
+          this.openRepos.push(target)
         }
-        if (!this.repoTabs[root]) {
-          this.repoTabs[root] = createEmptyTabState(root)
+        if (!existed) {
+          this.repoTabs[target] = createEmptyTabState(target)
         }
-        await this.switchRepo(root)
+        if (!info.isGitRepo && !existed) {
+          const tab = this.repoTabs[target]
+          tab.activeView = 'code'
+          tab.lastNonTerminalView = 'code'
+          this.leftTab = 'files'
+          this.leftCollapsed = false
+        }
+        await this.switchRepo(target)
         await this.persistState()
       } catch (err) {
         this.showNotice({
           type: 'error',
-          message: `打开仓库失败：${err instanceof Error ? err.message : String(err)}`
+          message: `打开目录失败：${err instanceof Error ? err.message : String(err)}`
         })
+      }
+    },
+
+    async initCurrentRepo() {
+      const tab = this.activeTab
+      if (!tab || this.busyOp) return
+      this.busyOp = true
+      try {
+        const res = await api.initRepository(tab.repoPath)
+        await this.refreshRepo(tab.repoPath, true, { syncFiles: true })
+        if (res.success) {
+          this.showNotice({ type: 'success', message: res.message || '已初始化 Git 仓库' })
+        } else {
+          this.showNotice({
+            type: 'error',
+            message: res.message || '初始化 Git 仓库失败',
+            rawDetail: res.stderr || res.stdout
+          })
+        }
+      } catch (err) {
+        this.showNotice({
+          type: 'error',
+          message: `初始化 Git 仓库失败：${err instanceof Error ? err.message : String(err)}`
+        })
+      } finally {
+        this.busyOp = false
       }
     },
 
@@ -734,8 +771,26 @@ export const useWorkspaceStore = defineStore('workspace', {
           limit: 150,
           skip: 0
         })
+        const hadSnap = Boolean(tab.snapshot)
         tab.snapshot = snap
         tab.repoName = snap.repoName || tab.repoName
+        if (snap.notGitRepo) {
+          if (!hadSnap) {
+            tab.activeView = 'code'
+            tab.lastNonTerminalView = 'code'
+            if (targetPath === this.activeRepoPath) {
+              this.leftTab = 'files'
+              this.leftCollapsed = false
+            }
+          }
+          if (options?.syncFiles) {
+            if (targetPath === this.activeRepoPath) {
+              this.bumpFileTree()
+            }
+            await this.syncOpenCodeFilesFromDisk(tab)
+          }
+          return
+        }
         if (tab.selectedNode.kind === 'commit') {
           const stillExists = snap.graph.commits.some(
             (c) => c.hash === (tab.selectedNode as { kind: 'commit'; hash: string }).hash
@@ -779,6 +834,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async reloadGraphOnly(tab: RepoTabState) {
+      if (tab.snapshot?.notGitRepo) return
       const page = await api.getCommitGraphPage(tab.repoPath, {
         refs: tab.filteredRefs,
         authors: tab.filteredAuthors,
@@ -793,7 +849,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async loadMoreCommits() {
       const tab = this.activeTab
-      if (!tab || !tab.snapshot || !tab.snapshot.graph.hasMore || tab.loadingMore) return
+      if (!tab || !tab.snapshot || tab.snapshot.notGitRepo || !tab.snapshot.graph.hasMore || tab.loadingMore) return
       tab.loadingMore = true
       try {
         const nextPage = await api.getCommitGraphPage(tab.repoPath, {
@@ -1297,7 +1353,8 @@ export const useWorkspaceStore = defineStore('workspace', {
       const targetLine = Math.max(1, line || 1)
       const targetCol = Math.max(1, col || 1)
 
-      // 0. If the OS opened a directory (e.g. Finder "Open With -> GitDock" or Dock drop), open it as a Git repo
+      // 0. If the OS opened a directory (e.g. Finder "Open With -> GitDock" or Dock drop),
+      // open it as a Git repo when inside one, or in plain folder mode otherwise.
       const isDir = await api.isDirectory(trimmed).catch(() => false)
       if (isDir) {
         const normTarget = trimmed.replace(/\\/g, '/')
@@ -1325,23 +1382,14 @@ export const useWorkspaceStore = defineStore('workspace', {
           }
           return
         }
-        try {
-          const root = await api.validateRepoRoot(trimmed)
-          if (root) {
-            await this.openRepo(root)
-            const rel = resolveRepoRelativeIfInside(root, trimmed)
-            if (rel && !this.leftCollapsed) {
-              this.locateFileInTree(rel)
-            }
-            return
+        await this.openRepo(trimmed)
+        const openedRoot = this.activeRepoPath
+        if (openedRoot) {
+          const rel = resolveRepoRelativeIfInside(openedRoot, trimmed)
+          if (rel && !this.leftCollapsed) {
+            this.locateFileInTree(rel)
           }
-        } catch {
-          // Fall through to warning notice below
         }
-        this.showNotice({
-          type: 'warning',
-          message: `所选文件夹不是有效的 Git 仓库：${trimmed}`
-        })
         return
       }
 
@@ -1547,7 +1595,10 @@ export const useWorkspaceStore = defineStore('workspace', {
           this.bumpFileTree()
         }
         await this.refreshRepo(tab.repoPath, true)
-        this.showNotice({ type: 'success', message: `已保存 ${fp} 并同步 Git 变更` })
+        this.showNotice({
+          type: 'success',
+          message: tab.snapshot?.notGitRepo ? `已保存 ${fp}` : `已保存 ${fp} 并同步 Git 变更`
+        })
       } catch (err) {
         this.showNotice({
           type: 'error',
@@ -1611,6 +1662,10 @@ export const useWorkspaceStore = defineStore('workspace', {
     ): Promise<OpResult | null> {
       const tab = this.activeTab
       if (!tab || this.busyOp) return null
+      if (tab.snapshot?.notGitRepo) {
+        this.showNotice({ type: 'warning', message: '当前文件夹不是 Git 仓库，请先初始化 Git 仓库' })
+        return null
+      }
       this.busyOp = true
       try {
         const res = await opFn(tab.repoPath)

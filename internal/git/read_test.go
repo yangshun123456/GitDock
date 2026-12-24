@@ -42,11 +42,63 @@ func TestGetRepoSnapshot_EmptyRepo(t *testing.T) {
 	if !snap.IsEmpty {
 		t.Fatalf("expected IsEmpty=true")
 	}
+	if snap.NotGitRepo {
+		t.Fatalf("expected NotGitRepo=false for initialized repo")
+	}
 	if len(snap.Graph.Commits) != 0 {
 		t.Fatalf("expected 0 commits, got %d", len(snap.Graph.Commits))
 	}
 	if snap.State.Mode != "normal" {
 		t.Fatalf("expected normal mode, got %q", snap.State.Mode)
+	}
+}
+
+func TestNonGitFolderSnapshotAndInitRepo(t *testing.T) {
+	// Keep parent inside temp dir with no .git ancestor
+	dir := filepath.Join(t.TempDir(), "plain notes folder")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, isGit, err := ResolveWorkspaceDir(dir)
+	if err != nil {
+		t.Fatalf("ResolveWorkspaceDir failed: %v", err)
+	}
+	if isGit {
+		t.Fatalf("expected isGit=false for plain folder")
+	}
+	if filepath.Clean(resolved) != filepath.Clean(dir) {
+		t.Fatalf("expected resolved=%q, got %q", dir, resolved)
+	}
+
+	snap, err := GetRepoSnapshot(context.Background(), dir, GraphFilter{Limit: 50})
+	if err != nil {
+		t.Fatalf("expected non-git snapshot without error, got: %v", err)
+	}
+	if !snap.NotGitRepo {
+		t.Fatalf("expected NotGitRepo=true")
+	}
+	if snap.State.Mode != "normal" || len(snap.Graph.Commits) != 0 || len(snap.LocalBranches) != 0 {
+		t.Fatalf("unexpected non-git snapshot state: %+v", snap)
+	}
+
+	// Non-existent path must fail ResolveWorkspaceDir
+	if _, _, err := ResolveWorkspaceDir(filepath.Join(dir, "does-not-exist")); err == nil {
+		t.Fatalf("expected error for missing directory")
+	}
+
+	// InitRepo turns plain folder into a real Git repo
+	initRes, err := InitRepo(context.Background(), dir)
+	if err != nil || !initRes.Success {
+		t.Fatalf("InitRepo failed: res=%+v err=%v", initRes, err)
+	}
+	resolvedAfter, isGitAfter, err := ResolveWorkspaceDir(dir)
+	if err != nil || !isGitAfter {
+		t.Fatalf("expected isGit=true after InitRepo, got %q %v %v", resolvedAfter, isGitAfter, err)
+	}
+	snapAfter, err := GetRepoSnapshot(context.Background(), dir, GraphFilter{Limit: 50})
+	if err != nil || snapAfter.NotGitRepo || !snapAfter.IsEmpty {
+		t.Fatalf("expected empty initialized git repo snapshot after InitRepo, got %+v err=%v", snapAfter, err)
 	}
 }
 

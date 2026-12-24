@@ -32,6 +32,12 @@ type EnvInfo struct {
 	Shells         []terminal.ShellOption `json:"shells"`
 }
 
+// WorkspaceDirInfo describes a validated local folder or Git repository root.
+type WorkspaceDirInfo struct {
+	Path      string `json:"path"`
+	IsGitRepo bool   `json:"isGitRepo"`
+}
+
 // App exposes Go backend operations to the Wails frontend.
 type App struct {
 	ctxMu              sync.RWMutex
@@ -310,10 +316,10 @@ func (a *App) SaveAppState(st state.AppState) error {
 	return a.store.Save(st)
 }
 
-// PickRepoDirectory opens a native directory chooser and validates the Git repository root.
+// PickRepoDirectory opens a native directory chooser accepting either a Git repository or a plain folder.
 func (a *App) PickRepoDirectory() (string, error) {
 	dir, err := wailsruntime.OpenDirectoryDialog(a.getCtx(), wailsruntime.OpenDialogOptions{
-		Title: "选择本地 Git 仓库目录",
+		Title: "选择本地 Git 仓库或普通文件夹",
 	})
 	if err != nil {
 		return "", err
@@ -321,7 +327,11 @@ func (a *App) PickRepoDirectory() (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	return git.ValidateRepoRoot(dir)
+	resolved, _, err := git.ResolveWorkspaceDir(dir)
+	if err != nil {
+		return "", err
+	}
+	return resolved, nil
 }
 
 // PickScanDirectory opens a native directory chooser for scanning multiple repositories.
@@ -348,6 +358,20 @@ func (a *App) CloneRepository(repoURL, parentDir, folderName, branch string) git
 // ValidateRepoRoot verifies dir belongs to a Git repository and returns its top-level root.
 func (a *App) ValidateRepoRoot(dir string) (string, error) {
 	return git.ValidateRepoRoot(dir)
+}
+
+// ResolveWorkspaceDir validates dir exists and returns either its Git repository root or the plain folder path.
+func (a *App) ResolveWorkspaceDir(dir string) (WorkspaceDirInfo, error) {
+	resolved, isGit, err := git.ResolveWorkspaceDir(dir)
+	if err != nil {
+		return WorkspaceDirInfo{}, err
+	}
+	return WorkspaceDirInfo{Path: resolved, IsGitRepo: isGit}, nil
+}
+
+// InitRepository runs `git init` in dir to turn a plain folder into a Git repository.
+func (a *App) InitRepository(dir string) (git.OpResult, error) {
+	return git.InitRepo(a.getCtx(), dir)
 }
 
 // ScanWorkspaceRepos lists immediate subdirectories under baseDir containing a Git repository.

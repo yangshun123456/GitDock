@@ -108,6 +108,8 @@ export function GetSystemClipboardChangeCount():Promise<string>;
 
 export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
 
+export function InitRepository(arg1:string):Promise<git.OpResult>;
+
 export function IsDirectory(arg1:string):Promise<boolean>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;
@@ -225,6 +227,8 @@ export function ResizeTerminal(arg1:string,arg2:number,arg3:number):Promise<void
 export function ResolveConflictWithSide(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
 
 export function ResolveImportPath(arg1:string,arg2:string,arg3:string):Promise<string>;
+
+export function ResolveWorkspaceDir(arg1:string):Promise<main.WorkspaceDirInfo>;
 
 export function RevealInFileManager(arg1:string,arg2:string):Promise<void>;
 

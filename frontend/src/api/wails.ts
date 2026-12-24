@@ -183,6 +183,7 @@ export interface GraphPageResult {
 export interface RepoSnapshot {
   repoPath: string
   repoName: string
+  notGitRepo?: boolean
   currentBranch: string
   isDetached: boolean
   isEmpty: boolean
@@ -431,7 +432,14 @@ export const cloneRepository = (
   folderName: string,
   branch: string
 ): Promise<CloneResult> => AppBindings.CloneRepository(repoUrl, parentDir, folderName, branch)
+export interface WorkspaceDirInfo {
+  path: string
+  isGitRepo: boolean
+}
+
 export const validateRepoRoot = (dir: string): Promise<string> => AppBindings.ValidateRepoRoot(dir)
+export const resolveWorkspaceDir = (dir: string): Promise<WorkspaceDirInfo> => AppBindings.ResolveWorkspaceDir(dir)
+export const initRepository = (dir: string): Promise<OpResult> => AppBindings.InitRepository(dir)
 export const scanWorkspaceRepos = (baseDir: string): Promise<RepoBrief[]> => AppBindings.ScanWorkspaceRepos(baseDir)
 
 export const getRepoSnapshot = (repoPath: string, filter: GraphFilter): Promise<RepoSnapshot> =>
