@@ -235,6 +235,7 @@ export namespace fs {
 	    relPath: string;
 	    isDir: boolean;
 	    size: number;
+	    isIgnored: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new FileEntry(source);
@@ -246,6 +247,7 @@ export namespace fs {
 	        this.relPath = source["relPath"];
 	        this.isDir = source["isDir"];
 	        this.size = source["size"];
+	        this.isIgnored = source["isIgnored"];
 	    }
 	}
 	export class ImportPathCandidate {
@@ -425,6 +427,36 @@ export namespace fs {
 
 export namespace git {
 	
+	export class BlameLine {
+	    line: number;
+	    hash: string;
+	    shortHash: string;
+	    author: string;
+	    email: string;
+	    timestamp: number;
+	    summary: string;
+	    originalLine: number;
+	    filename: string;
+	    isUncommitted: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new BlameLine(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.line = source["line"];
+	        this.hash = source["hash"];
+	        this.shortHash = source["shortHash"];
+	        this.author = source["author"];
+	        this.email = source["email"];
+	        this.timestamp = source["timestamp"];
+	        this.summary = source["summary"];
+	        this.originalLine = source["originalLine"];
+	        this.filename = source["filename"];
+	        this.isUncommitted = source["isUncommitted"];
+	    }
+	}
 	export class BranchInfo {
 	    name: string;
 	    fullName: string;
@@ -698,6 +730,98 @@ export namespace git {
 	        this.isBinary = source["isBinary"];
 	        this.tooLarge = source["tooLarge"];
 	        this.hunks = this.convertValues(source["hunks"], DiffHunk);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FileHistoryEntry {
+	    hash: string;
+	    shortHash: string;
+	    author: string;
+	    email: string;
+	    timestamp: number;
+	    relativeTime: string;
+	    subject: string;
+	    body: string;
+	    filePath: string;
+	    oldPath: string;
+	    status: string;
+	    diff: FileDiffResult;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileHistoryEntry(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hash = source["hash"];
+	        this.shortHash = source["shortHash"];
+	        this.author = source["author"];
+	        this.email = source["email"];
+	        this.timestamp = source["timestamp"];
+	        this.relativeTime = source["relativeTime"];
+	        this.subject = source["subject"];
+	        this.body = source["body"];
+	        this.filePath = source["filePath"];
+	        this.oldPath = source["oldPath"];
+	        this.status = source["status"];
+	        this.diff = this.convertValues(source["diff"], FileDiffResult);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FileHistoryResult {
+	    mode: string;
+	    filePath: string;
+	    startLine: number;
+	    endLine: number;
+	    entries: FileHistoryEntry[];
+	    hasMore: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new FileHistoryResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mode = source["mode"];
+	        this.filePath = source["filePath"];
+	        this.startLine = source["startLine"];
+	        this.endLine = source["endLine"];
+	        this.entries = this.convertValues(source["entries"], FileHistoryEntry);
+	        this.hasMore = source["hasMore"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {

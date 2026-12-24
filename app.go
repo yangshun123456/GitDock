@@ -44,7 +44,8 @@ type App struct {
 	proxyRecoveredMu   sync.Mutex
 	proxyRecoveredNote string
 	pendingMu          sync.Mutex
-	pendingOpen        *ipc.OpenFileRequest
+	pendingOpens       []ipc.OpenFileRequest
+	frontendReady      bool
 }
 
 func (a *App) setCtx(ctx context.Context) {
@@ -124,18 +125,56 @@ func NewApp() *App {
 }
 
 func (a *App) SetInitialOpenFile(req ipc.OpenFileRequest) {
+	if strings.TrimSpace(req.FilePath) == "" {
+		return
+	}
 	a.pendingMu.Lock()
-	cp := req
-	a.pendingOpen = &cp
-	a.pendingMu.Unlock()
+	defer a.pendingMu.Unlock()
+	for _, existing := range a.pendingOpens {
+		if existing.FilePath == req.FilePath && existing.Line == req.Line && existing.Col == req.Col {
+			return
+		}
+	}
+	a.pendingOpens = append(a.pendingOpens, req)
 }
 
 func (a *App) ConsumePendingOpenFile() *ipc.OpenFileRequest {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
-	res := a.pendingOpen
-	a.pendingOpen = nil
+	a.frontendReady = true
+	if len(a.pendingOpens) == 0 {
+		return nil
+	}
+	res := a.pendingOpens[0]
+	a.pendingOpens = a.pendingOpens[1:]
+	if len(a.pendingOpens) == 0 {
+		a.pendingOpens = nil
+	}
+	return &res
+}
+
+// ConsumePendingOpenFiles returns and clears all queued external open requests captured before frontend readiness.
+func (a *App) ConsumePendingOpenFiles() []ipc.OpenFileRequest {
+	a.pendingMu.Lock()
+	defer a.pendingMu.Unlock()
+	a.frontendReady = true
+	if len(a.pendingOpens) == 0 {
+		return []ipc.OpenFileRequest{}
+	}
+	res := make([]ipc.OpenFileRequest, len(a.pendingOpens))
+	copy(res, a.pendingOpens)
+	a.pendingOpens = nil
 	return res
+}
+
+// IsDirectory reports whether absPath exists and points to a directory on disk.
+func (a *App) IsDirectory(absPath string) bool {
+	cleaned := strings.TrimSpace(absPath)
+	if cleaned == "" {
+		return false
+	}
+	info, err := os.Stat(cleaned)
+	return err == nil && info.IsDir()
 }
 
 func (a *App) GetEditorCLIPath() string {
@@ -179,9 +218,32 @@ func (a *App) activateMainWindow() {
 }
 
 func (a *App) handleExternalOpenFile(req ipc.OpenFileRequest) {
-	a.SetInitialOpenFile(req)
-	a.activateMainWindow()
-	a.emitEvent("app:open-file-location", req)
+	if strings.TrimSpace(req.FilePath) == "" {
+		return
+	}
+	a.pendingMu.Lock()
+	ctx := a.getCtx()
+	ready := a.frontendReady && ctx != nil
+	if !ready {
+		dup := false
+		for _, existing := range a.pendingOpens {
+			if existing.FilePath == req.FilePath && existing.Line == req.Line && existing.Col == req.Col {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			a.pendingOpens = append(a.pendingOpens, req)
+		}
+	}
+	a.pendingMu.Unlock()
+
+	if ctx != nil {
+		a.activateMainWindow()
+	}
+	if ready {
+		a.emitEvent("app:open-file-location", req)
+	}
 }
 
 func (a *App) startup(ctx context.Context) {
@@ -320,6 +382,21 @@ func (a *App) GetDiff(repoPath, filePath, mode, commitHash string) (git.FileDiff
 // GetDiffWithContext parses unified diff data with configurable context lines (use a large value for full file context).
 func (a *App) GetDiffWithContext(repoPath, filePath, mode, commitHash string, contextLines int) (git.FileDiffResult, error) {
 	return git.GetDiffWithContext(a.getCtx(), repoPath, filePath, mode, commitHash, contextLines)
+}
+
+// GetFileBlame returns per-line Git blame attribution for filePath (supporting unsaved editor buffers).
+func (a *App) GetFileBlame(repoPath, filePath, unsavedContent string, hasUnsaved bool) ([]git.BlameLine, error) {
+	return git.GetFileBlame(a.getCtx(), repoPath, filePath, unsavedContent, hasUnsaved)
+}
+
+// GetFileHistory returns paginated commit history for filePath (following renames).
+func (a *App) GetFileHistory(repoPath, filePath string, limit, skip int) (git.FileHistoryResult, error) {
+	return git.GetFileHistory(a.getCtx(), repoPath, filePath, limit, skip)
+}
+
+// GetLineRangeHistory returns paginated commit history and patches for lines [startLine, endLine] of filePath.
+func (a *App) GetLineRangeHistory(repoPath, filePath string, startLine, endLine, limit, skip int) (git.FileHistoryResult, error) {
+	return git.GetLineRangeHistory(a.getCtx(), repoPath, filePath, startLine, endLine, limit, skip)
 }
 
 // PreviewPush inspects local commits, remote target, and push command before running Push.

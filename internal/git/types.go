@@ -134,3 +134,43 @@ type OpResult struct {
 	Stdout  string `json:"stdout"`
 	Stderr  string `json:"stderr"`
 }
+
+// BlameLine represents Git blame attribution metadata for a single 1-based line in a file.
+type BlameLine struct {
+	Line          int    `json:"line"`
+	Hash          string `json:"hash"`
+	ShortHash     string `json:"shortHash"`
+	Author        string `json:"author"`
+	Email         string `json:"email"`
+	Timestamp     int64  `json:"timestamp"`
+	Summary       string `json:"summary"`
+	OriginalLine  int    `json:"originalLine"`
+	Filename      string `json:"filename"`
+	IsUncommitted bool   `json:"isUncommitted"`
+}
+
+// FileHistoryEntry represents one commit in a file's or line range's Git history.
+type FileHistoryEntry struct {
+	Hash         string         `json:"hash"`
+	ShortHash    string         `json:"shortHash"`
+	Author       string         `json:"author"`
+	Email        string         `json:"email"`
+	Timestamp    int64          `json:"timestamp"`
+	RelativeTime string         `json:"relativeTime"`
+	Subject      string         `json:"subject"`
+	Body         string         `json:"body"`
+	FilePath     string         `json:"filePath"`
+	OldPath      string         `json:"oldPath"`
+	Status       string         `json:"status"` // M | A | D | R | C
+	Diff         FileDiffResult `json:"diff"`
+}
+
+// FileHistoryResult bundles paginated file or line-range history entries.
+type FileHistoryResult struct {
+	Mode      string             `json:"mode"` // "file" | "range"
+	FilePath  string             `json:"filePath"`
+	StartLine int                `json:"startLine"`
+	EndLine   int                `json:"endLine"`
+	Entries   []FileHistoryEntry `json:"entries"`
+	HasMore   bool               `json:"hasMore"`
+}

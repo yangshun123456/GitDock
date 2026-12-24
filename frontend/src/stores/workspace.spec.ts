@@ -10,6 +10,7 @@ vi.mock('../api/wails', () => ({
   loadAppState: vi.fn(),
   saveAppState: vi.fn(),
   validateRepoRoot: vi.fn(),
+  isDirectory: vi.fn(),
   getRepoSnapshot: vi.fn(),
   getCommitGraphPage: vi.fn(),
   writeTextFile: vi.fn(),
@@ -93,6 +94,7 @@ describe('useWorkspaceStore', () => {
     vi.clearAllMocks()
     vi.mocked(api.saveAppState).mockResolvedValue(undefined)
     vi.mocked(api.validateRepoRoot).mockImplementation(async (p) => p)
+    vi.mocked(api.isDirectory).mockResolvedValue(false)
     vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => makeSnapshot(p, p.split('/').pop() || p))
     vi.mocked(api.readTextFile).mockImplementation(async (_repo, relPath) => ({
       relPath,
@@ -670,6 +672,30 @@ describe('useWorkspaceStore', () => {
       line: 15,
       col: 3
     })
+
+    // Opening a Git repository directory directly switches/opens that repo
+    vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
+    vi.mocked(api.validateRepoRoot).mockResolvedValueOnce('/repos/delta')
+    await store.openExternalLocation('/repos/delta/')
+    expect(store.activeRepoPath).toBe('/repos/delta')
+
+    // Opening a non-Git directory surfaces a warning notice instead of trying readExternalFile
+    vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
+    vi.mocked(api.validateRepoRoot).mockRejectedValueOnce(new Error('not a git repository'))
+    await store.openExternalLocation('/tmp/plain-folder')
+    expect(store.notice?.type).toBe('warning')
+    expect(api.readExternalFile).not.toHaveBeenCalled()
+  })
+
+  it('shows a helpful notice when opening a standalone external file with no open repos', async () => {
+    const store = useWorkspaceStore()
+    vi.mocked(api.isDirectory).mockResolvedValueOnce(false)
+    vi.mocked(api.validateRepoRoot).mockRejectedValueOnce(new Error('not a git repository'))
+
+    await store.openExternalLocation('/Users/demo/notes.md')
+    expect(store.notice?.type).toBe('info')
+    expect(store.notice?.message).toContain('请先打开一个项目仓库')
+    expect(api.readExternalFile).not.toHaveBeenCalled()
   })
 
   it('tracks multi-select file tree paths, preserves tree focus when opening from tree, and syncs clipboard on delete/rename', async () => {

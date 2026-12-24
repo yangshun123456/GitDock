@@ -25,6 +25,7 @@ import AiAssistantModal from './components/AiAssistantModal.vue'
 import ToolsModal from './components/ToolsModal.vue'
 import CloneRepoModal from './components/CloneRepoModal.vue'
 import ProjectSearchModal from './components/ProjectSearchModal.vue'
+import GitHistoryModal from './components/GitHistoryModal.vue'
 import GitLogDrawer from './components/GitLogDrawer.vue'
 
 const ws = useWorkspaceStore()
@@ -34,6 +35,42 @@ const proxy = useProxyStore()
 const paletteOpen = ref(false)
 const projectSearchOpen = ref(false)
 const projectSearchInitialQuery = ref('')
+
+const gitHistoryModal = reactive<{
+  open: boolean
+  mode: 'file' | 'range'
+  filePath: string
+  startLine: number
+  endLine: number
+  initialCommitHash: string
+}>({
+  open: false,
+  mode: 'file',
+  filePath: '',
+  startLine: 1,
+  endLine: 1,
+  initialCommitHash: ''
+})
+
+function openFileGitHistoryModal(filePath: string, initialCommitHash = '') {
+  if (!filePath || !ws.activeRepoPath) return
+  gitHistoryModal.mode = 'file'
+  gitHistoryModal.filePath = filePath
+  gitHistoryModal.startLine = 1
+  gitHistoryModal.endLine = 1
+  gitHistoryModal.initialCommitHash = initialCommitHash || ''
+  gitHistoryModal.open = true
+}
+
+function openRangeGitHistoryModal(filePath: string, startLine: number, endLine: number) {
+  if (!filePath || !ws.activeRepoPath) return
+  gitHistoryModal.mode = 'range'
+  gitHistoryModal.filePath = filePath
+  gitHistoryModal.startLine = Math.max(1, startLine)
+  gitHistoryModal.endLine = Math.max(gitHistoryModal.startLine, endLine)
+  gitHistoryModal.initialCommitHash = ''
+  gitHistoryModal.open = true
+}
 const createBranchOpen = ref(false)
 const createStashOpen = ref(false)
 const settingsOpen = ref(false)
@@ -414,13 +451,14 @@ onMounted(async () => {
     settingsOpen.value = false
     paletteOpen.value = false
     projectSearchOpen.value = false
-    void api.consumePendingOpenFile().catch(() => null)
     void ws.openExternalLocation(req.filePath, req.line, req.col)
   })
   void ws.loadGitLogs()
-  const initialOpen = await api.consumePendingOpenFile().catch(() => null)
-  if (initialOpen?.filePath) {
-    await ws.openExternalLocation(initialOpen.filePath, initialOpen.line, initialOpen.col)
+  const initialOpens = await api.consumePendingOpenFiles().catch(() => [])
+  for (const req of initialOpens) {
+    if (req?.filePath) {
+      await ws.openExternalLocation(req.filePath, req.line, req.col)
+    }
   }
   autoFetchTimer = setInterval(() => {
     void ws.checkRemoteUpdatesSilent(undefined, true)
@@ -1281,6 +1319,7 @@ async function runSuggestedAuthCommand() {
               @request-rename-entry="openRenameEntryModal"
               @request-delete-entry="requestDeleteEntry"
               @request-delete-entries="requestDeleteEntries"
+              @request-file-history="openFileGitHistoryModal"
             />
             <div
               class="w-1.5 -mx-0.5 z-10 shrink-0 cursor-col-resize transition-colors select-none hover:bg-[var(--gk-blue)]/40"
@@ -1296,7 +1335,11 @@ async function runSuggestedAuthCommand() {
             <div v-if="tab?.error" class="p-6 text-[13px]" style="color: var(--gk-red);">
               加载仓库失败：{{ tab.error }}
             </div>
-            <FileDiffEditor v-else-if="activeView === 'code' || tab?.openedFile" />
+            <FileDiffEditor
+              v-else-if="activeView === 'code' || tab?.openedFile"
+              @request-file-history="openFileGitHistoryModal"
+              @request-range-history="openRangeGitHistoryModal"
+            />
             <CommitGraph
               v-else
               @request-reset-commit="openResetCommitModal"
@@ -1405,6 +1448,15 @@ async function runSuggestedAuthCommand() {
       :open="projectSearchOpen"
       :initial-query="projectSearchInitialQuery"
       @close="projectSearchOpen = false"
+    />
+    <GitHistoryModal
+      :open="gitHistoryModal.open"
+      :mode="gitHistoryModal.mode"
+      :file-path="gitHistoryModal.filePath"
+      :start-line="gitHistoryModal.startLine"
+      :end-line="gitHistoryModal.endLine"
+      :initial-commit-hash="gitHistoryModal.initialCommitHash"
+      @close="gitHistoryModal.open = false"
     />
 
     <div

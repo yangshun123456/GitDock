@@ -2,12 +2,15 @@ package fs
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -45,10 +48,11 @@ var ignoredDirs = map[string]bool{
 
 // FileEntry represents a directory or file item in the lazy file tree.
 type FileEntry struct {
-	Name    string `json:"name"`
-	RelPath string `json:"relPath"`
-	IsDir   bool   `json:"isDir"`
-	Size    int64  `json:"size"`
+	Name      string `json:"name"`
+	RelPath   string `json:"relPath"`
+	IsDir     bool   `json:"isDir"`
+	Size      int64  `json:"size"`
+	IsIgnored bool   `json:"isIgnored"`
 }
 
 // TextFileContent carries file contents, image preview payload, or large/binary safety flags.
@@ -176,6 +180,8 @@ func ListDirectory(repoPath, relPath string, showHidden bool) ([]FileEntry, erro
 		})
 	}
 
+	markGitIgnoredEntries(targetDir, res)
+
 	sort.Slice(res, func(i, j int) bool {
 		if res[i].IsDir != res[j].IsDir {
 			return res[i].IsDir
@@ -183,6 +189,53 @@ func ListDirectory(repoPath, relPath string, showHidden bool) ([]FileEntry, erro
 		return strings.ToLower(res[i].Name) < strings.ToLower(res[j].Name)
 	})
 	return res, nil
+}
+
+// markGitIgnoredEntries runs `git check-ignore --stdin -z` inside targetDir to accurately mark
+// files and directories ignored by root, nested, or global .gitignore rules while skipping tracked files.
+func markGitIgnoredEntries(targetDir string, entries []FileEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	var stdinBuf bytes.Buffer
+	for _, entry := range entries {
+		stdinBuf.WriteString(entry.Name)
+		if entry.IsDir {
+			stdinBuf.WriteByte('/')
+		}
+		stdinBuf.WriteByte(0)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.quotepath=false", "check-ignore", "--stdin", "-z")
+	cmd.Dir = targetDir
+	cmd.Stdin = &stdinBuf
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	_ = cmd.Run()
+
+	outBytes := stdout.Bytes()
+	if len(outBytes) == 0 {
+		return
+	}
+	ignoredNames := make(map[string]struct{})
+	for _, token := range bytes.Split(outBytes, []byte{0}) {
+		if len(token) == 0 {
+			continue
+		}
+		name := strings.TrimSuffix(string(token), "/")
+		if name != "" {
+			ignoredNames[name] = struct{}{}
+		}
+	}
+	for i := range entries {
+		if _, ok := ignoredNames[entries[i].Name]; ok {
+			entries[i].IsIgnored = true
+		}
+	}
 }
 
 // ReadTextFile reads a text file (or image/SVG preview data URL) within safety boundaries.

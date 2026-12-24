@@ -23,6 +23,11 @@ func RunGit(ctx context.Context, repoPath string, args ...string) (string, strin
 	return runGitWithTimeout(ctx, repoPath, LocalTimeout, nil, nil, args...)
 }
 
+// RunGitWithStdin executes git with the given string piped to stdin (e.g. `git blame --contents -`).
+func RunGitWithStdin(ctx context.Context, repoPath, stdin string, args ...string) (string, string, int, error) {
+	return runGitWithTimeoutAndStdin(ctx, repoPath, LocalTimeout, nil, nil, &stdin, args...)
+}
+
 // RunGitRemote executes remote git operations with a longer timeout.
 func RunGitRemote(ctx context.Context, repoPath string, args ...string) (string, string, int, error) {
 	return runGitWithTimeout(ctx, repoPath, RemoteTimeout, nil, nil, args...)
@@ -70,6 +75,10 @@ func (w *lineStreamWriter) Flush() {
 }
 
 func runGitWithTimeout(ctx context.Context, repoPath string, timeout time.Duration, extraEnv []string, onStderrLine func(string), args ...string) (string, string, int, error) {
+	return runGitWithTimeoutAndStdin(ctx, repoPath, timeout, extraEnv, onStderrLine, nil, args...)
+}
+
+func runGitWithTimeoutAndStdin(ctx context.Context, repoPath string, timeout time.Duration, extraEnv []string, onStderrLine func(string), stdin *string, args ...string) (string, string, int, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -86,6 +95,9 @@ func runGitWithTimeout(ctx context.Context, repoPath string, timeout time.Durati
 	cmd := exec.CommandContext(ctx, "git", fullArgs...)
 	if repoPath != "" {
 		cmd.Dir = repoPath
+	}
+	if stdin != nil {
+		cmd.Stdin = strings.NewReader(*stdin)
 	}
 	configureCmd(cmd)
 

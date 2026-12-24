@@ -221,6 +221,43 @@ export interface FileDiffResult {
   hunks: DiffHunk[]
 }
 
+export interface BlameLine {
+  line: number
+  hash: string
+  shortHash: string
+  author: string
+  email: string
+  timestamp: number
+  summary: string
+  originalLine: number
+  filename: string
+  isUncommitted: boolean
+}
+
+export interface FileHistoryEntry {
+  hash: string
+  shortHash: string
+  author: string
+  email: string
+  timestamp: number
+  relativeTime: string
+  subject: string
+  body: string
+  filePath: string
+  oldPath: string
+  status: string
+  diff: FileDiffResult
+}
+
+export interface FileHistoryResult {
+  mode: 'file' | 'range' | string
+  filePath: string
+  startLine: number
+  endLine: number
+  entries: FileHistoryEntry[]
+  hasMore: boolean
+}
+
 export interface OpResult {
   success: boolean
   code: string
@@ -312,6 +349,7 @@ export interface FileEntry {
   relPath: string
   isDir: boolean
   size: number
+  isIgnored?: boolean
 }
 
 export interface InkscapeInfo {
@@ -415,6 +453,30 @@ export const getDiff = (
   typeof contextLines === 'number' && contextLines !== 3
     ? AppBindings.GetDiffWithContext(repoPath, filePath, mode, commitHash, contextLines)
     : AppBindings.GetDiff(repoPath, filePath, mode, commitHash)
+
+export const getFileBlame = (
+  repoPath: string,
+  filePath: string,
+  unsavedContent = '',
+  hasUnsaved = false
+): Promise<BlameLine[]> => AppBindings.GetFileBlame(repoPath, filePath, unsavedContent, hasUnsaved)
+
+export const getFileHistory = (
+  repoPath: string,
+  filePath: string,
+  limit = 50,
+  skip = 0
+): Promise<FileHistoryResult> => AppBindings.GetFileHistory(repoPath, filePath, limit, skip)
+
+export const getLineRangeHistory = (
+  repoPath: string,
+  filePath: string,
+  startLine: number,
+  endLine: number,
+  limit = 30,
+  skip = 0
+): Promise<FileHistoryResult> =>
+  AppBindings.GetLineRangeHistory(repoPath, filePath, startLine, endLine, limit, skip)
 
 export const previewPush = (repoPath: string, remote: string): Promise<PushPreview> =>
   AppBindings.PreviewPush(repoPath, remote)
@@ -753,6 +815,12 @@ export interface OpenFileLocationRequest {
 
 export const consumePendingOpenFile = (): Promise<OpenFileLocationRequest | null> =>
   AppBindings.ConsumePendingOpenFile()
+
+export const consumePendingOpenFiles = (): Promise<OpenFileLocationRequest[]> =>
+  AppBindings.ConsumePendingOpenFiles()
+
+export const isDirectory = (absPath: string): Promise<boolean> =>
+  AppBindings.IsDirectory(absPath)
 
 export const getEditorCLIPath = (): Promise<string> => AppBindings.GetEditorCLIPath()
 

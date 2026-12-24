@@ -48,6 +48,7 @@ body,
   --gk-green-btn: #2d6a4f;
   --gk-green-btn-active: #2f855a;
   --gk-amber: #e2a43b;
+  --gk-ignored: #9a8f5e;
   --gk-red: #e05d5d;
   --gk-diff-add: rgba(46, 125, 91, 0.24);
   --gk-diff-del: rgba(190, 62, 72, 0.24);
@@ -80,6 +81,7 @@ body,
   --gk-green-btn: #94bda9;
   --gk-green-btn-active: #1f7a4c;
   --gk-amber: #b7791f;
+  --gk-ignored: #7c7238;
   --gk-red: #c53030;
   --gk-diff-add: rgba(34, 150, 88, 0.14);
   --gk-diff-del: rgba(215, 60, 70, 0.14);

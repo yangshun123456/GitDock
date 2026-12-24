@@ -54,7 +54,7 @@ func GetDiffWithContext(ctx context.Context, repoPath, filePath, mode, commitHas
 		args = []string{"diff", "--cached", "--no-color", unifiedArg, "--", safeRel}
 	case "commit":
 		res.Status = "M"
-		args = []string{"show", "--first-parent", "--no-color", "--format=", unifiedArg, commitHash, "--", safeRel}
+		args = []string{"show", "-M", "--first-parent", "--no-color", "--format=", unifiedArg, commitHash, "--", safeRel}
 	case "stash":
 		return getStashFileDiff(ctx, repoPath, safeRel, commitHash, contextLines)
 	default: // "unstaged"

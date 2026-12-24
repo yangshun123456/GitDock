@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -113,6 +114,17 @@ func main() {
 			About: &mac.AboutInfo{
 				Title:   "GitDock",
 				Message: "多工程轻量可视化 Git 工作台",
+			},
+			OnFileOpen: func(filePath string) {
+				cleaned := strings.TrimSpace(filePath)
+				if cleaned == "" {
+					return
+				}
+				app.handleExternalOpenFile(ipc.OpenFileRequest{
+					FilePath: cleaned,
+					Line:     1,
+					Col:      1,
+				})
 			},
 		}
 	}

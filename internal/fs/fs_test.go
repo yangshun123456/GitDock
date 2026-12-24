@@ -2,6 +2,7 @@ package fs
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -139,5 +140,70 @@ func TestReadTextFile_ImageAndSVGPreview(t *testing.T) {
 	svgRes, err := ReadTextFile(root, "icon.svg")
 	if err != nil || !svgRes.IsImage || svgRes.IsBinary || svgRes.MimeType != "image/svg+xml" || svgRes.Content != svgText || !strings.HasPrefix(svgRes.DataURL, "data:image/svg+xml;base64,") {
 		t.Fatalf("unexpected SVG preview result: %+v err=%v", svgRes, err)
+	}
+}
+
+func TestListDirectory_MarksGitIgnoredEntries(t *testing.T) {
+	root := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=Tester", "-c", "user.email=tester@example.com"}, args...)...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGit("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.tmp\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(root, "front")
+	if err := os.MkdirAll(filepath.Join(sub, "dist-standalone"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, ".gitignore"), []byte("dist-standalone/\n*.log\n!/.env\nforce-tracked.log\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{
+		"front/dist-standalone/bundle.js",
+		"front/debug.log",
+		"front/cache.tmp",
+		"front/.env",
+		"front/force-tracked.log",
+		"front/index.ts",
+	} {
+		if err := os.WriteFile(filepath.Join(root, rel), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("add", ".gitignore", "front/.gitignore", "front/.env", "front/index.ts")
+	runGit("add", "-f", "front/force-tracked.log")
+	runGit("commit", "-m", "init")
+
+	entries, err := ListDirectory(root, "front", true)
+	if err != nil {
+		t.Fatalf("ListDirectory(front) failed: %v", err)
+	}
+	ignoredByName := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		ignoredByName[e.Name] = e.IsIgnored
+	}
+	if !ignoredByName["dist-standalone"] {
+		t.Fatalf("expected dist-standalone dir to be marked IsIgnored=true, got %+v", ignoredByName)
+	}
+	if !ignoredByName["debug.log"] || !ignoredByName["cache.tmp"] {
+		t.Fatalf("expected debug.log and cache.tmp to be marked IsIgnored=true, got %+v", ignoredByName)
+	}
+	if ignoredByName[".env"] || ignoredByName["index.ts"] || ignoredByName["force-tracked.log"] {
+		t.Fatalf("expected .env, index.ts, and force-tracked.log to have IsIgnored=false, got %+v", ignoredByName)
+	}
+
+	nested, err := ListDirectory(root, "front/dist-standalone", true)
+	if err != nil {
+		t.Fatalf("ListDirectory(front/dist-standalone) failed: %v", err)
+	}
+	if len(nested) != 1 || !nested[0].IsIgnored {
+		t.Fatalf("expected bundle.js inside ignored dir to be marked IsIgnored=true, got %+v", nested)
 	}
 }

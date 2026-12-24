@@ -20,6 +20,7 @@ import { resolveGitChangeVisual, type GitStatusVisual } from '../utils/gitStatus
 import { isMacPlatform, modKeyLabel } from '../utils/platform'
 import ChevronIcon from './ChevronIcon.vue'
 import CloudIcon from './CloudIcon.vue'
+import MenuIcon from './MenuIcon.vue'
 
 const emit = defineEmits<{
   (e: 'requestDeleteBranch', branchName: string): void
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   (e: 'requestRenameEntry', relPath: string, currentName: string): void
   (e: 'requestDeleteEntry', relPath: string, isDir: boolean): void
   (e: 'requestDeleteEntries', entries: Array<{ relPath: string; isDir: boolean }>): void
+  (e: 'requestFileHistory', relPath: string): void
 }>()
 
 const ws = useWorkspaceStore()
@@ -1651,7 +1653,7 @@ onBeforeUnmount(() => {
                     ? '1px solid rgba(63, 182, 198, 0.5)'
                     : 'none'
           }"
-          :title="`${item.entry.relPath}（Shift 连选 / ${modLabel} 点选 / ${modLabel}C 复制 / ${modLabel}V 粘贴 / ${deleteKeyLabel} 删除）`"
+          :title="`${item.entry.relPath}${item.entry.isIgnored ? ' · 已被 .gitignore 忽略' : ''}（Shift 连选 / ${modLabel} 点选 / ${modLabel}C 复制 / ${modLabel}V 粘贴 / ${deleteKeyLabel} 删除）`"
           @mousedown="handleTreeRowMouseDown($event)"
           @click="handleTreeItemClick(item.entry, $event)"
           @contextmenu="handleTreeItemContextMenu(item.entry, $event)"
@@ -1661,8 +1663,18 @@ onBeforeUnmount(() => {
           <span class="flex items-center gap-1.5 min-w-0">
             <!-- Folder Chevron + Folder Icon -->
             <template v-if="item.entry.isDir">
-              <ChevronIcon :expanded="isDirExpanded(item.entry.relPath)" style="color: var(--gk-muted);" />
-              <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="color: var(--gk-muted);">
+              <ChevronIcon
+                :expanded="isDirExpanded(item.entry.relPath)"
+                :style="{ color: item.entry.isIgnored ? 'var(--gk-ignored)' : 'var(--gk-muted)' }"
+              />
+              <svg
+                class="w-4 h-4 shrink-0"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                :style="{ color: item.entry.isIgnored ? 'var(--gk-ignored)' : 'var(--gk-muted)' }"
+              >
                 <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.2 1.3h4.8A1.5 1.5 0 0 1 14 5.8v5.7A1.5 1.5 0 0 1 12.5 13h-9A1.5 1.5 0 0 1 2 11.5v-7z" />
               </svg>
             </template>
@@ -1674,7 +1686,8 @@ onBeforeUnmount(() => {
                 class="w-[18px] h-[18px] shrink-0 inline-flex items-center justify-center font-mono-code text-[10px] font-extrabold rounded-[4px] leading-none"
                 :style="{
                   background: getFileIconSpec(item.entry.name).pillBg,
-                  color: getFileIconSpec(item.entry.name).pillFg
+                  color: getFileIconSpec(item.entry.name).pillFg,
+                  opacity: item.entry.isIgnored ? 0.65 : 1
                 }"
               >
                 {{ getFileIconSpec(item.entry.name).badge }}
@@ -1685,7 +1698,7 @@ onBeforeUnmount(() => {
               class="text-[13.5px] truncate"
               :class="fileChangeVisual(item.entry.relPath)?.strikethrough ? 'line-through' : ''"
               :style="{
-                color: fileChangeVisual(item.entry.relPath)?.color || 'var(--gk-text)'
+                color: fileChangeVisual(item.entry.relPath)?.color || (item.entry.isIgnored ? 'var(--gk-ignored)' : 'var(--gk-text)')
               }"
             >
               {{ item.entry.name }}
@@ -2130,18 +2143,20 @@ onBeforeUnmount(() => {
 
           <button
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="emit('requestCreateFile', contextMenu.target.targetDir); closeContextMenu()"
           >
-            📄 新建文件...
+            <MenuIcon name="new-file" style="color: var(--gk-muted);" />
+            <span>新建文件...</span>
           </button>
 
           <button
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="emit('requestCreateFolder', contextMenu.target.targetDir); closeContextMenu()"
           >
-            📁 新建文件夹...
+            <MenuIcon name="new-folder" style="color: var(--gk-muted);" />
+            <span>新建文件夹...</span>
           </button>
 
           <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
@@ -2153,14 +2168,16 @@ onBeforeUnmount(() => {
             style="color: var(--gk-teal);"
             @click="pasteAppClipboardToDir(contextMenu.target.targetDir)"
           >
-            <span class="truncate">
-              📋
-              {{
-                activeRepoClipboard.entries.length === 1
-                  ? `粘贴「${fileBaseName(activeRepoClipboard.entries[0].relPath)}」到这里`
-                  : `粘贴已选的 ${activeRepoClipboard.entries.length} 项到这里`
-              }}
-              ({{ activeRepoClipboard.mode === 'cut' ? '移动' : '复制' }})
+            <span class="flex items-center gap-2 min-w-0">
+              <MenuIcon name="paste" />
+              <span class="truncate">
+                {{
+                  activeRepoClipboard.entries.length === 1
+                    ? `粘贴「${fileBaseName(activeRepoClipboard.entries[0].relPath)}」到这里`
+                    : `粘贴已选的 ${activeRepoClipboard.entries.length} 项到这里`
+                }}
+                ({{ activeRepoClipboard.mode === 'cut' ? '移动' : '复制' }})
+              </span>
             </span>
             <span class="text-[11px] opacity-70 shrink-0">{{ modLabel }}V</span>
           </button>
@@ -2170,16 +2187,20 @@ onBeforeUnmount(() => {
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
             @click="pasteSystemClipboardToDir(contextMenu.target.targetDir)"
           >
-            <span class="truncate">📥 粘贴系统剪贴板文件到这里</span>
+            <span class="flex items-center gap-2 min-w-0">
+              <MenuIcon name="paste" style="color: var(--gk-muted);" />
+              <span class="truncate">粘贴系统剪贴板文件到这里</span>
+            </span>
             <span class="text-[11px] opacity-60 shrink-0">{{ modLabel }}V</span>
           </button>
 
           <button
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="pickSystemFilesToDir(contextMenu.target.targetDir)"
           >
-            📎 选择本机文件复制到这里...
+            <MenuIcon name="import-file" style="color: var(--gk-muted);" />
+            <span class="truncate">选择本机文件复制到这里...</span>
           </button>
 
           <template v-if="contextMenuTargetEntries.length > 0">
@@ -2190,7 +2211,10 @@ onBeforeUnmount(() => {
               class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
               @click="copyEntriesToAppClipboard(contextMenuTargetEntries, 'copy')"
             >
-              <span>{{ contextMenuTargetEntries.length > 1 ? `⧉ 复制已选 (${contextMenuTargetEntries.length} 项)` : '⧉ 复制' }}</span>
+              <span class="flex items-center gap-2 min-w-0">
+                <MenuIcon name="copy" style="color: var(--gk-muted);" />
+                <span class="truncate">{{ contextMenuTargetEntries.length > 1 ? `复制已选 (${contextMenuTargetEntries.length} 项)` : '复制' }}</span>
+              </span>
               <span class="text-[11px] opacity-60 shrink-0">{{ modLabel }}C</span>
             </button>
 
@@ -2199,17 +2223,21 @@ onBeforeUnmount(() => {
               class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
               @click="copyEntriesToAppClipboard(contextMenuTargetEntries, 'cut')"
             >
-              <span>{{ contextMenuTargetEntries.length > 1 ? `✂ 剪切已选 (${contextMenuTargetEntries.length} 项)` : '✂ 剪切' }}</span>
+              <span class="flex items-center gap-2 min-w-0">
+                <MenuIcon name="cut" style="color: var(--gk-muted);" />
+                <span class="truncate">{{ contextMenuTargetEntries.length > 1 ? `剪切已选 (${contextMenuTargetEntries.length} 项)` : '剪切' }}</span>
+              </span>
               <span class="text-[11px] opacity-60 shrink-0">{{ modLabel }}X</span>
             </button>
 
             <button
               v-if="contextMenuTargetEntries.length === 1 && contextMenu.target.entry"
               type="button"
-              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
               @click="emit('requestRenameEntry', contextMenu.target.entry.relPath, contextMenu.target.entry.name); closeContextMenu()"
             >
-              ✎ 重命名...
+              <MenuIcon name="rename" style="color: var(--gk-muted);" />
+              <span>重命名...</span>
             </button>
           </template>
 
@@ -2218,7 +2246,7 @@ onBeforeUnmount(() => {
           <button
             v-if="contextMenu.target.entry"
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="
               copyText(
                 contextMenuTargetEntries.length > 1
@@ -2228,12 +2256,13 @@ onBeforeUnmount(() => {
               )
             "
           >
-            🔗 {{ contextMenuTargetEntries.length > 1 ? `复制已选相对路径 (${contextMenuTargetEntries.length} 项)` : '复制相对路径' }}
+            <MenuIcon name="copy-path" style="color: var(--gk-muted);" />
+            <span class="truncate">{{ contextMenuTargetEntries.length > 1 ? `复制已选相对路径 (${contextMenuTargetEntries.length} 项)` : '复制相对路径' }}</span>
           </button>
 
           <button
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="
               copyText(
                 contextMenuTargetEntries.length > 1
@@ -2243,15 +2272,27 @@ onBeforeUnmount(() => {
               )
             "
           >
-            🔗 {{ contextMenuTargetEntries.length > 1 ? `复制已选绝对路径 (${contextMenuTargetEntries.length} 项)` : '复制绝对路径' }}
+            <MenuIcon name="copy-path" style="color: var(--gk-muted);" />
+            <span class="truncate">{{ contextMenuTargetEntries.length > 1 ? `复制已选绝对路径 (${contextMenuTargetEntries.length} 项)` : '复制绝对路径' }}</span>
+          </button>
+
+          <button
+            v-if="contextMenu.target.entry && !contextMenu.target.entry.isDir && contextMenuTargetEntries.length <= 1"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+            @click="emit('requestFileHistory', contextMenu.target.entry.relPath); closeContextMenu()"
+          >
+            <MenuIcon name="git-history" style="color: var(--gk-teal);" />
+            <span>Git 历史记录</span>
           </button>
 
           <button
             type="button"
-            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
             @click="revealEntryInOS(contextMenu.target.entry?.relPath || '')"
           >
-            📂 在访达 / 资源管理器中显示
+            <MenuIcon name="reveal" style="color: var(--gk-muted);" />
+            <span class="truncate">在访达 / 资源管理器中显示</span>
           </button>
 
           <template v-if="contextMenuTargetEntries.length > 0">
@@ -2262,13 +2303,15 @@ onBeforeUnmount(() => {
               style="color: var(--gk-red);"
               @click="requestDeleteTreeEntries(contextMenuTargetEntries)"
             >
-              <span>
-                ✕
-                {{
-                  contextMenuTargetEntries.length > 1
-                    ? `删除已选 (${contextMenuTargetEntries.length} 项)...`
-                    : `删除${contextMenuTargetEntries[0].isDir ? '文件夹' : '文件'}...`
-                }}
+              <span class="flex items-center gap-2 min-w-0">
+                <MenuIcon name="delete" />
+                <span class="truncate">
+                  {{
+                    contextMenuTargetEntries.length > 1
+                      ? `删除已选 (${contextMenuTargetEntries.length} 项)...`
+                      : `删除${contextMenuTargetEntries[0].isDir ? '文件夹' : '文件'}...`
+                  }}
+                </span>
               </span>
               <span class="text-[11px] opacity-70 shrink-0">{{ deleteKeyLabel }}</span>
             </button>

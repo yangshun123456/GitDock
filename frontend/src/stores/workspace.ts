@@ -1291,10 +1291,59 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async openExternalLocation(absPath: string, line = 1, col = 1) {
-      const trimmed = absPath.trim()
-      if (!trimmed) return
+      const rawTrimmed = absPath.trim()
+      if (!rawTrimmed) return
+      const trimmed = rawTrimmed.replace(/[/\\]+$/, '') || rawTrimmed
       const targetLine = Math.max(1, line || 1)
       const targetCol = Math.max(1, col || 1)
+
+      // 0. If the OS opened a directory (e.g. Finder "Open With -> GitDock" or Dock drop), open it as a Git repo
+      const isDir = await api.isDirectory(trimmed).catch(() => false)
+      if (isDir) {
+        const normTarget = trimmed.replace(/\\/g, '/')
+        let matchedRepo = ''
+        let matchedSubRel = ''
+        for (const rp of this.openRepos) {
+          const normRepo = rp.replace(/\\/g, '/').replace(/\/+$/, '')
+          if (normTarget === normRepo && rp.length > matchedRepo.length) {
+            matchedRepo = rp
+            matchedSubRel = ''
+            continue
+          }
+          const rel = resolveRepoRelativeIfInside(rp, trimmed)
+          if (rel && rp.length > matchedRepo.length) {
+            matchedRepo = rp
+            matchedSubRel = rel
+          }
+        }
+        if (matchedRepo) {
+          if (this.activeRepoPath !== matchedRepo) {
+            await this.switchRepo(matchedRepo)
+          }
+          if (matchedSubRel && !this.leftCollapsed) {
+            this.locateFileInTree(matchedSubRel)
+          }
+          return
+        }
+        try {
+          const root = await api.validateRepoRoot(trimmed)
+          if (root) {
+            await this.openRepo(root)
+            const rel = resolveRepoRelativeIfInside(root, trimmed)
+            if (rel && !this.leftCollapsed) {
+              this.locateFileInTree(rel)
+            }
+            return
+          }
+        } catch {
+          // Fall through to warning notice below
+        }
+        this.showNotice({
+          type: 'warning',
+          message: `所选文件夹不是有效的 Git 仓库：${trimmed}`
+        })
+        return
+      }
 
       // 1. Prefer an already-open repo containing this file (longest prefix wins for nested repos)
       let matchedRepo = ''
@@ -1349,6 +1398,11 @@ export const useWorkspaceStore = defineStore('workspace', {
             token: nextCodeJumpToken++
           }
         }
+      } else {
+        this.showNotice({
+          type: 'info',
+          message: `请先打开一个项目仓库后再预览外部文件：${trimmed}`
+        })
       }
     },
 
@@ -1489,6 +1543,9 @@ export const useWorkspaceStore = defineStore('workspace', {
           isBinary: false
         }
         delete tab.dirtyFiles[fp]
+        if (fp === '.gitignore' || fp.endsWith('/.gitignore')) {
+          this.bumpFileTree()
+        }
         await this.refreshRepo(tab.repoPath, true)
         this.showNotice({ type: 'success', message: `已保存 ${fp} 并同步 Git 变更` })
       } catch (err) {

@@ -66,6 +66,10 @@ export function ConsumePendingOpenFile() {
   return window['go']['main']['App']['ConsumePendingOpenFile']();
 }
 
+export function ConsumePendingOpenFiles() {
+  return window['go']['main']['App']['ConsumePendingOpenFiles']();
+}
+
 export function ContinueOperation(arg1, arg2) {
   return window['go']['main']['App']['ContinueOperation'](arg1, arg2);
 }
@@ -162,8 +166,20 @@ export function GetEnvironmentInfo() {
   return window['go']['main']['App']['GetEnvironmentInfo']();
 }
 
+export function GetFileBlame(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['GetFileBlame'](arg1, arg2, arg3, arg4);
+}
+
+export function GetFileHistory(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['GetFileHistory'](arg1, arg2, arg3, arg4);
+}
+
 export function GetGitCommandLogs(arg1) {
   return window['go']['main']['App']['GetGitCommandLogs'](arg1);
+}
+
+export function GetLineRangeHistory(arg1, arg2, arg3, arg4, arg5, arg6) {
+  return window['go']['main']['App']['GetLineRangeHistory'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
 export function GetRepoSnapshot(arg1, arg2) {
@@ -180,6 +196,10 @@ export function GetSystemClipboardChangeCount() {
 
 export function ImportExternalPaths(arg1, arg2, arg3) {
   return window['go']['main']['App']['ImportExternalPaths'](arg1, arg2, arg3);
+}
+
+export function IsDirectory(arg1) {
+  return window['go']['main']['App']['IsDirectory'](arg1);
 }
 
 export function ListDirectory(arg1, arg2, arg3) {

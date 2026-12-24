@@ -42,6 +42,8 @@ export function Commit(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise
 
 export function ConsumePendingOpenFile():Promise<ipc.OpenFileRequest>;
 
+export function ConsumePendingOpenFiles():Promise<Array<ipc.OpenFileRequest>>;
+
 export function ContinueOperation(arg1:string,arg2:string):Promise<git.OpResult>;
 
 export function ConvertSvgWithInkscape(arg1:string):Promise<string>;
@@ -90,7 +92,13 @@ export function GetEditorCLIPath():Promise<string>;
 
 export function GetEnvironmentInfo():Promise<main.EnvInfo>;
 
+export function GetFileBlame(arg1:string,arg2:string,arg3:string,arg4:boolean):Promise<Array<git.BlameLine>>;
+
+export function GetFileHistory(arg1:string,arg2:string,arg3:number,arg4:number):Promise<git.FileHistoryResult>;
+
 export function GetGitCommandLogs(arg1:string):Promise<Array<git.CommandLogEntry>>;
+
+export function GetLineRangeHistory(arg1:string,arg2:string,arg3:number,arg4:number,arg5:number,arg6:number):Promise<git.FileHistoryResult>;
 
 export function GetRepoSnapshot(arg1:string,arg2:git.GraphFilter):Promise<git.RepoSnapshot>;
 
@@ -99,6 +107,8 @@ export function GetStashFiles(arg1:string,arg2:string):Promise<Array<git.Changed
 export function GetSystemClipboardChangeCount():Promise<string>;
 
 export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):Promise<Array<string>>;
+
+export function IsDirectory(arg1:string):Promise<boolean>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;
 

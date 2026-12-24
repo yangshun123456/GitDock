@@ -21,7 +21,9 @@ import { getExternalFilePath, isExternalFileKey } from '../utils/externalFile'
 import { extractMarkdownImagePaths, renderMarkdownHtml } from '../utils/markdown'
 import { cmChineseSearchExtension } from '../utils/cmChineseSearch'
 import { createCodeIntelExtension, flashCodeLineEffect, type CodeIntelCoords } from '../utils/cmCodeIntel'
+import { createGitBlameExtension } from '../utils/cmGitBlame'
 import { createPackageScriptsExtension } from '../utils/cmPackageScripts'
+import { buildBlameLineMap, resolveSelectionLineRange, type BlameDisplayLine } from '../utils/gitHistoryHelpers'
 import {
   buildScriptRunCommand,
   detectPackageManager,
@@ -39,8 +41,14 @@ import {
   parseDocumentSymbols
 } from '../utils/codeIntel'
 import SymbolPickerPopover from './SymbolPickerPopover.vue'
+import MenuIcon from './MenuIcon.vue'
 import type { DiffLine, ExportedSymbol, SymbolLocation } from '../api/wails'
 import type { CodeLocation } from '../stores/workspace'
+
+const emit = defineEmits<{
+  (e: 'requestFileHistory', filePath: string, initialCommitHash?: string): void
+  (e: 'requestRangeHistory', filePath: string, startLine: number, endLine: number): void
+}>()
 
 const ws = useWorkspaceStore()
 const termStore = useTerminalStore()
@@ -57,9 +65,26 @@ const themeCompartment = new Compartment()
 const editableCompartment = new Compartment()
 const fontCompartment = new Compartment()
 const scriptGutterCompartment = new Compartment()
+const blameGutterCompartment = new Compartment()
 const detectedPkgManagerHint = ref<PackageManagerName | null>(null)
 let ignoreDocUpdate = false
 let flashLineTimer: ReturnType<typeof setTimeout> | null = null
+
+const blameEnabledByKey = reactive<Record<string, boolean>>({})
+const blameLinesByKey = reactive<Record<string, Map<number, BlameDisplayLine>>>({})
+const blameLoading = ref(false)
+let blameLoadSeq = 0
+let blameRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const blamePopover = ref<{ x: number; y: number; line: BlameDisplayLine } | null>(null)
+const editorMenu = ref<{
+  x: number
+  y: number
+  zone: 'gutter' | 'content'
+  clickedLine: number
+  selectionRange: { startLine: number; endLine: number } | null
+  selectedText: string
+} | null>(null)
 
 const symbolPicker = reactive<{
   visible: boolean
@@ -730,6 +755,245 @@ function buildScriptGutterExtension() {
   })
 }
 
+const currentBlameKey = computed(() => {
+  if (!ws.activeRepoPath || !currentFile.value || isCurrentExternal.value) return ''
+  return `${ws.activeRepoPath}::${currentFile.value}`
+})
+
+const isBlameActive = computed(() => Boolean(currentBlameKey.value && blameEnabledByKey[currentBlameKey.value]))
+
+function closeBlamePopover() {
+  blamePopover.value = null
+}
+
+function closeEditorMenu() {
+  editorMenu.value = null
+}
+
+function openBlamePopover(line: BlameDisplayLine, anchor: { x: number; y: number }) {
+  closeTabMenu()
+  closeEditorMenu()
+  const cardW = 340
+  const cardH = line.isUncommitted ? 140 : 225
+  const x = Math.max(8, Math.min(anchor.x, window.innerWidth - cardW - 8))
+  const y = Math.max(8, Math.min(anchor.y, window.innerHeight - cardH - 8))
+  blamePopover.value = { x, y, line }
+}
+
+function buildBlameGutterExtension() {
+  const key = currentBlameKey.value
+  if (!key || !blameEnabledByKey[key]) {
+    return []
+  }
+  return createGitBlameExtension({
+    getLineMap: () => blameLinesByKey[key] || new Map<number, BlameDisplayLine>(),
+    onClickLine: openBlamePopover
+  })
+}
+
+function reconfigureBlameGutter() {
+  if (!cmView) return
+  cmView.dispatch({
+    effects: blameGutterCompartment.reconfigure(buildBlameGutterExtension())
+  })
+  scheduleEditorMeasure()
+}
+
+async function loadBlameForCurrent(silent = false) {
+  const repo = ws.activeRepoPath
+  const fp = currentFile.value
+  const key = currentBlameKey.value
+  if (!repo || !fp || !key || isCurrentExternal.value) return
+
+  const seq = ++blameLoadSeq
+  blameLoading.value = true
+  try {
+    const hasUnsaved = isDirty.value
+    const content = hasUnsaved ? (cmView?.state.doc.toString() ?? editorText.value) : ''
+    const lines = await api.getFileBlame(repo, fp, content, hasUnsaved)
+    if (seq !== blameLoadSeq || currentBlameKey.value !== key) return
+    blameLinesByKey[key] = buildBlameLineMap(lines)
+    reconfigureBlameGutter()
+  } catch (err) {
+    if (seq !== blameLoadSeq || currentBlameKey.value !== key) return
+    if (!silent) {
+      blameEnabledByKey[key] = false
+      delete blameLinesByKey[key]
+      reconfigureBlameGutter()
+      ws.showNotice({
+        type: 'warning',
+        message: err instanceof Error ? err.message : String(err)
+      })
+    }
+  } finally {
+    if (seq === blameLoadSeq) {
+      blameLoading.value = false
+    }
+  }
+}
+
+function toggleBlameForCurrent() {
+  const key = currentBlameKey.value
+  closeEditorMenu()
+  closeBlamePopover()
+  if (!key) return
+  if (blameEnabledByKey[key]) {
+    blameEnabledByKey[key] = false
+    reconfigureBlameGutter()
+  } else {
+    blameEnabledByKey[key] = true
+    reconfigureBlameGutter()
+    void loadBlameForCurrent(false)
+  }
+}
+
+function refreshBlameForCurrent() {
+  closeEditorMenu()
+  if (!isBlameActive.value) return
+  void loadBlameForCurrent(false)
+}
+
+function handleEditorMouseDown(e: MouseEvent) {
+  if (e.button !== 2 || !cmView) return
+  const targetEl = e.target as HTMLElement | null
+  const isGutter = Boolean(targetEl?.closest('.cm-gutters'))
+  const sel = cmView.state.selection.main
+  // Prevent macOS WKWebView from collapsing/altering the user's code selection on right-click
+  if (isGutter || sel.from !== sel.to) {
+    e.preventDefault()
+  }
+}
+
+function handleEditorContextMenu(e: MouseEvent) {
+  if (!cmView || !currentFile.value) return
+  const targetEl = e.target as HTMLElement | null
+  const isGutter = Boolean(targetEl?.closest('.cm-gutters'))
+  if (isGutter && isCurrentExternal.value) {
+    return
+  }
+
+  e.preventDefault()
+  e.stopPropagation()
+  closeTabMenu()
+  closeBlamePopover()
+
+  let clickedLine = 1
+  const pos = cmView.posAtCoords({ x: e.clientX, y: e.clientY })
+  if (pos !== null) {
+    clickedLine = cmView.state.doc.lineAt(pos).number
+  } else {
+    const rect = cmView.contentDOM.getBoundingClientRect()
+    const block = cmView.lineBlockAtHeight(Math.max(0, e.clientY - rect.top))
+    clickedLine = cmView.state.doc.lineAt(block.from).number
+  }
+
+  const sel = cmView.state.selection.main
+  const selectionRange = resolveSelectionLineRange(cmView.state.doc, sel.from, sel.to)
+  const selectedText = sel.from !== sel.to ? cmView.state.sliceDoc(sel.from, sel.to) : ''
+
+  const menuW = 264
+  const estH = isGutter ? 210 : isCurrentExternal.value ? 180 : 300
+  const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
+  const y = Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
+  editorMenu.value = {
+    x,
+    y,
+    zone: isGutter ? 'gutter' : 'content',
+    clickedLine,
+    selectionRange,
+    selectedText
+  }
+}
+
+function openFileHistoryFromEditor(initialCommitHash?: string) {
+  const fp = currentFile.value
+  closeEditorMenu()
+  closeBlamePopover()
+  if (!fp || isCurrentExternal.value) return
+  emit('requestFileHistory', fp, initialCommitHash)
+}
+
+function openRangeHistoryFromEditor(startLine: number, endLine: number) {
+  const fp = currentFile.value
+  closeEditorMenu()
+  closeBlamePopover()
+  if (!fp || isCurrentExternal.value) return
+  emit('requestRangeHistory', fp, startLine, endLine)
+}
+
+async function copySelectionFromEditorMenu() {
+  const txt = editorMenu.value?.selectedText || ''
+  closeEditorMenu()
+  if (!txt) return
+  try {
+    await navigator.clipboard.writeText(txt)
+  } catch {
+    ws.showNotice({ type: 'warning', message: '复制选中文本失败' })
+  }
+}
+
+async function cutSelectionFromEditorMenu() {
+  const txt = editorMenu.value?.selectedText || ''
+  closeEditorMenu()
+  if (!cmView || !isEditableFile.value || !txt) return
+  const sel = cmView.state.selection.main
+  try {
+    await navigator.clipboard.writeText(txt)
+    cmView.dispatch({ changes: { from: sel.from, to: sel.to, insert: '' } })
+    cmView.focus()
+  } catch {
+    ws.showNotice({ type: 'warning', message: '剪切选中文本失败' })
+  }
+}
+
+async function pasteIntoEditorFromMenu() {
+  closeEditorMenu()
+  if (!cmView || !isEditableFile.value) return
+  try {
+    const txt = await navigator.clipboard.readText()
+    if (!txt) return
+    const sel = cmView.state.selection.main
+    cmView.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: txt },
+      selection: { anchor: sel.from + txt.length }
+    })
+    cmView.focus()
+  } catch {
+    ws.showNotice({ type: 'warning', message: `读取剪贴板失败，请直接使用 ${mod.value}+V 粘贴` })
+  }
+}
+
+function selectAllInEditorFromMenu() {
+  closeEditorMenu()
+  if (!cmView) return
+  cmView.dispatch({
+    selection: { anchor: 0, head: cmView.state.doc.length }
+  })
+  cmView.focus()
+}
+
+async function copyBlameHash(hash: string) {
+  closeBlamePopover()
+  try {
+    await navigator.clipboard.writeText(hash)
+    ws.showNotice({ type: 'info', message: `已复制提交 Hash：${hash.slice(0, 7)}` })
+  } catch {
+    ws.showNotice({ type: 'warning', message: `复制失败：${hash}` })
+  }
+}
+
+async function openBlameCommitInGraph(line: BlameDisplayLine) {
+  const targetFile = line.filename || currentFile.value
+  closeBlamePopover()
+  if (!line.hash || line.isUncommitted) return
+  ws.setActiveView('git')
+  ws.rightVisible = true
+  await ws.selectCommitNode(line.hash)
+  if (targetFile) {
+    await ws.openDiffView(targetFile, 'commit', line.hash)
+  }
+}
+
 async function refreshPackageManagerHint() {
   detectedPkgManagerHint.value = null
   const repoPath = ws.activeRepoPath
@@ -811,6 +1075,7 @@ function createEditor() {
   const state = EditorState.create({
     doc: editorText.value,
     extensions: [
+      blameGutterCompartment.of(buildBlameGutterExtension()),
       scriptGutterCompartment.of(buildScriptGutterExtension()),
       basicSetup,
       cmBaseTheme,
@@ -836,6 +1101,15 @@ function createEditor() {
       EditorView.updateListener.of((update) => {
         if (update.docChanged && !ignoreDocUpdate && tab.value && currentFile.value && !isCurrentExternal.value) {
           ws.updateDirtyBuffer(currentFile.value, update.state.doc.toString())
+          if (isBlameActive.value) {
+            if (blameRefreshTimer) clearTimeout(blameRefreshTimer)
+            blameRefreshTimer = setTimeout(() => {
+              blameRefreshTimer = null
+              if (isBlameActive.value) {
+                void loadBlameForCurrent(true)
+              }
+            }, 450)
+          }
         }
       })
     ]
@@ -861,6 +1135,7 @@ function syncEditorInstance() {
   } else {
     cmView.dispatch({
       effects: [
+        blameGutterCompartment.reconfigure(buildBlameGutterExtension()),
         scriptGutterCompartment.reconfigure(buildScriptGutterExtension()),
         langCompartment.reconfigure(resolveLanguageExt(currentDisplayPath.value)),
         editableCompartment.reconfigure(EditorView.editable.of(isEditableFile.value))
@@ -914,6 +1189,10 @@ onBeforeUnmount(() => {
     clearTimeout(flashLineTimer)
     flashLineTimer = null
   }
+  if (blameRefreshTimer) {
+    clearTimeout(blameRefreshTimer)
+    blameRefreshTimer = null
+  }
   if (syncingSplitRaf !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(syncingSplitRaf)
     syncingSplitRaf = null
@@ -925,6 +1204,19 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', closeTabMenu)
   destroyEditor()
 })
+
+watch(
+  () => [currentBlameKey.value, isCodeView.value, showCodeEditor.value, isDirty.value, snap.value?.graph.commits?.[0]?.hash],
+  ([nextKey], [prevKey]) => {
+    if (nextKey !== prevKey) {
+      closeEditorMenu()
+      closeBlamePopover()
+    }
+    if (isCodeView.value && showCodeEditor.value && isBlameActive.value) {
+      void loadBlameForCurrent(true)
+    }
+  }
+)
 
 watch(
   () => [ws.activeRepoPath, isCodeView.value, currentFile.value, loadedMeta.value, showCodeEditor.value],
@@ -1208,10 +1500,12 @@ const tabMenu = ref<{ x: number; y: number; filePath: string | null } | null>(nu
 
 function closeTabMenu() {
   tabMenu.value = null
+  closeEditorMenu()
+  closeBlamePopover()
 }
 
 function onTabMenuKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && tabMenu.value) {
+  if (e.key === 'Escape' && (tabMenu.value || editorMenu.value || blamePopover.value)) {
     closeTabMenu()
   }
 }
@@ -1340,6 +1634,13 @@ function locateTabFromMenu() {
   closeTabMenu()
   if (!fp) return
   ws.locateFileInTree(fp)
+}
+
+function openTabHistoryFromMenu() {
+  const fp = tabMenu.value?.filePath
+  closeTabMenu()
+  if (!fp || isExternalFileKey(fp)) return
+  emit('requestFileHistory', fp)
 }
 
 async function copyTabPathFromMenu() {
@@ -1612,6 +1913,17 @@ const minimapTicks = computed(() => {
             </template>
 
             <button
+              v-if="showCodeEditor && !isCurrentExternal && isBlameActive"
+              type="button"
+              class="px-2 py-0.5 rounded text-xs cursor-pointer shrink-0 hover:opacity-90"
+              style="border: 1px solid rgba(63,182,198,0.45); background: rgba(63,182,198,0.14); color: var(--gk-teal);"
+              title="点击关闭 Git Blame 标注"
+              @click="toggleBlameForCurrent"
+            >
+              {{ blameLoading ? 'Blame 加载中...' : 'Git Blame ✓' }}
+            </button>
+
+            <button
               v-if="!isCurrentExternal && hasGitChange"
               type="button"
               class="px-2.5 py-1 rounded text-xs cursor-pointer"
@@ -1669,6 +1981,8 @@ const minimapTicks = computed(() => {
             class="min-w-0 min-h-0 overflow-hidden"
             :class="currentPreviewMode === 'split' ? 'w-1/2 border-r' : 'flex-1'"
             :style="currentPreviewMode === 'split' ? 'border-color: var(--gk-border);' : undefined"
+            @mousedown.capture="handleEditorMouseDown"
+            @contextmenu="handleEditorContextMenu"
           />
 
           <!-- Markdown Rendered Preview Pane -->
@@ -2232,18 +2546,30 @@ const minimapTicks = computed(() => {
         <button
           v-if="tabMenu.filePath && !isExternalFileKey(tabMenu.filePath)"
           type="button"
-          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+          @click="openTabHistoryFromMenu"
+        >
+          <MenuIcon name="git-history" style="color: var(--gk-teal);" />
+          <span>Git 历史记录</span>
+        </button>
+
+        <button
+          v-if="tabMenu.filePath && !isExternalFileKey(tabMenu.filePath)"
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
           @click="locateTabFromMenu"
         >
-          🎯 在工程目录中定位
+          <MenuIcon name="locate" style="color: var(--gk-muted);" />
+          <span>在工程目录中定位</span>
         </button>
 
         <button
           type="button"
-          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
           @click="copyTabPathFromMenu"
         >
-          📋 复制相对路径
+          <MenuIcon name="copy-path" style="color: var(--gk-muted);" />
+          <span>复制相对路径</span>
         </button>
 
         <button
@@ -2305,6 +2631,248 @@ const minimapTicks = computed(() => {
           <span class="font-mono-code text-xs">{{ tabMenuStats.total }}</span>
         </button>
       </template>
+    </div>
+
+    <!-- Editor Gutter & Code Selection Context Menu -->
+    <div
+      v-if="editorMenu"
+      class="fixed z-50 w-[264px] rounded-lg border shadow-2xl py-1.5 text-[13px] select-none"
+      :style="{
+        left: `${editorMenu.x}px`,
+        top: `${editorMenu.y}px`,
+        background: 'var(--gk-right)',
+        borderColor: 'var(--gk-border)',
+        color: 'var(--gk-text)'
+      }"
+      @click.stop
+      @contextmenu.prevent
+    >
+      <template v-if="editorMenu.zone === 'gutter'">
+        <div class="px-3 py-1.5 border-b mb-1" style="border-color: var(--gk-divider);">
+          <div class="text-xs font-medium truncate" style="color: var(--gk-teal);">
+            第 {{ editorMenu.clickedLine }} 行 · {{ baseName(currentDisplayPath) }}
+          </div>
+          <div class="text-[11px] truncate" style="color: var(--gk-dim);">
+            Git 溯源标注与修改历史
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+          :style="isBlameActive ? 'color: var(--gk-amber);' : 'color: var(--gk-text);'"
+          @click="toggleBlameForCurrent"
+        >
+          <MenuIcon :name="isBlameActive ? 'close' : 'git-blame'" :style="{ color: isBlameActive ? 'var(--gk-amber)' : 'var(--gk-teal)' }" />
+          <span>{{ isBlameActive ? '关闭 Git Blame 标注' : '使用 Git Blame 标注' }}</span>
+        </button>
+
+        <button
+          v-if="isBlameActive"
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+          @click="refreshBlameForCurrent"
+        >
+          <MenuIcon name="refresh" style="color: var(--gk-muted);" />
+          <span>刷新 Git Blame 标注</span>
+        </button>
+
+        <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+
+        <button
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+          @click="openRangeHistoryFromEditor(editorMenu.clickedLine, editorMenu.clickedLine)"
+        >
+          <MenuIcon name="git-range-history" style="color: var(--gk-muted);" />
+          <span>查看第 {{ editorMenu.clickedLine }} 行修改历史</span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+          @click="openFileHistoryFromEditor()"
+        >
+          <MenuIcon name="git-history" style="color: var(--gk-muted);" />
+          <span>查看此文件 Git 历史记录</span>
+        </button>
+      </template>
+
+      <template v-else>
+        <template v-if="!isCurrentExternal">
+          <button
+            v-if="editorMenu.selectionRange"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2 font-medium"
+            @click="openRangeHistoryFromEditor(editorMenu.selectionRange.startLine, editorMenu.selectionRange.endLine)"
+          >
+            <MenuIcon name="git-range-history" style="color: var(--gk-teal);" />
+            <span class="truncate">查看所选区域历史 (第 {{ editorMenu.selectionRange.startLine }}–{{ editorMenu.selectionRange.endLine }} 行)</span>
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+            @click="openFileHistoryFromEditor()"
+          >
+            <MenuIcon name="git-history" style="color: var(--gk-muted);" />
+            <span>查看此文件 Git 历史记录</span>
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center gap-2"
+            @click="toggleBlameForCurrent"
+          >
+            <MenuIcon :name="isBlameActive ? 'close' : 'git-blame'" :style="{ color: isBlameActive ? 'var(--gk-amber)' : 'var(--gk-muted)' }" />
+            <span>{{ isBlameActive ? '关闭 Git Blame 标注' : '使用 Git Blame 标注' }}</span>
+          </button>
+
+          <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
+        </template>
+
+        <button
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 flex items-center justify-between gap-2"
+          :disabled="!editorMenu.selectedText"
+          @click="copySelectionFromEditorMenu"
+        >
+          <span class="flex items-center gap-2">
+            <MenuIcon name="copy" style="color: var(--gk-muted);" />
+            <span>复制</span>
+          </span>
+          <span class="text-[11px] opacity-60">{{ mod }}+C</span>
+        </button>
+
+        <button
+          v-if="isEditableFile"
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 flex items-center justify-between gap-2"
+          :disabled="!editorMenu.selectedText"
+          @click="cutSelectionFromEditorMenu"
+        >
+          <span class="flex items-center gap-2">
+            <MenuIcon name="cut" style="color: var(--gk-muted);" />
+            <span>剪切</span>
+          </span>
+          <span class="text-[11px] opacity-60">{{ mod }}+X</span>
+        </button>
+
+        <button
+          v-if="isEditableFile"
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
+          @click="pasteIntoEditorFromMenu"
+        >
+          <span class="flex items-center gap-2">
+            <MenuIcon name="paste" style="color: var(--gk-muted);" />
+            <span>粘贴</span>
+          </span>
+          <span class="text-[11px] opacity-60">{{ mod }}+V</span>
+        </button>
+
+        <button
+          type="button"
+          class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer flex items-center justify-between gap-2"
+          @click="selectAllInEditorFromMenu"
+        >
+          <span class="flex items-center gap-2">
+            <MenuIcon name="select-all" style="color: var(--gk-muted);" />
+            <span>全选</span>
+          </span>
+          <span class="text-[11px] opacity-60">{{ mod }}+A</span>
+        </button>
+      </template>
+    </div>
+
+    <!-- Git Blame Line Commit Detail Popover -->
+    <div
+      v-if="blamePopover"
+      class="fixed z-50 w-[340px] rounded-xl border shadow-2xl p-3 text-xs space-y-2"
+      :style="{
+        left: `${blamePopover.x}px`,
+        top: `${blamePopover.y}px`,
+        background: 'var(--gk-right)',
+        borderColor: 'var(--gk-border)',
+        color: 'var(--gk-text)'
+      }"
+      @click.stop
+      @contextmenu.prevent
+    >
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span
+            class="w-2 h-2 rounded-full shrink-0"
+            :style="{ background: blamePopover.line.accentColor }"
+          />
+          <span v-if="!blamePopover.line.isUncommitted" class="font-mono-code font-semibold" style="color: var(--gk-teal);">
+            {{ blamePopover.line.shortHash }}
+          </span>
+          <span v-else class="font-semibold" style="color: var(--gk-amber);">
+            未提交修改
+          </span>
+          <span style="color: var(--gk-dim);">· 第 {{ blamePopover.line.line }} 行</span>
+        </div>
+        <button
+          type="button"
+          class="w-5 h-5 rounded flex items-center justify-center hover:bg-[var(--gk-hover)] cursor-pointer text-sm"
+          style="color: var(--gk-muted);"
+          @click="closeBlamePopover"
+        >
+          ×
+        </button>
+      </div>
+
+      <div class="text-[13px] font-medium leading-snug break-words" style="color: var(--gk-text);">
+        {{ blamePopover.line.summary || '(无提交说明)' }}
+      </div>
+
+      <div class="space-y-0.5 text-[11.5px]" style="color: var(--gk-muted);">
+        <div>
+          作者：{{ blamePopover.line.author }}
+          <template v-if="blamePopover.line.email && !blamePopover.line.isUncommitted">
+            &lt;{{ blamePopover.line.email }}&gt;
+          </template>
+        </div>
+        <div>时间：{{ blamePopover.line.fullDateTime }}</div>
+      </div>
+
+      <div class="pt-1.5 border-t flex flex-wrap items-center gap-1.5" style="border-color: var(--gk-divider);">
+        <button
+          v-if="!blamePopover.line.isUncommitted"
+          type="button"
+          class="px-2 py-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="border: 1px solid var(--gk-border); color: var(--gk-teal);"
+          @click="copyBlameHash(blamePopover.line.hash)"
+        >
+          复制 Hash
+        </button>
+        <button
+          type="button"
+          class="px-2 py-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="border: 1px solid var(--gk-border); color: var(--gk-text);"
+          @click="openFileHistoryFromEditor(blamePopover.line.isUncommitted ? undefined : blamePopover.line.hash)"
+        >
+          文件历史
+        </button>
+        <button
+          v-if="!blamePopover.line.isUncommitted"
+          type="button"
+          class="px-2 py-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="border: 1px solid var(--gk-blue); color: var(--gk-blue); background: rgba(76, 139, 245, 0.1);"
+          @click="openBlameCommitInGraph(blamePopover.line)"
+        >
+          查看此提交
+        </button>
+        <button
+          type="button"
+          class="ml-auto px-2 py-1 rounded hover:bg-[var(--gk-hover)] cursor-pointer"
+          style="color: var(--gk-muted);"
+          @click="toggleBlameForCurrent"
+        >
+          关闭标注
+        </button>
+      </div>
     </div>
 
     <SymbolPickerPopover
