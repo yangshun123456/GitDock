@@ -1070,6 +1070,38 @@ export namespace git {
 	        this.date = source["date"];
 	    }
 	}
+	export class WorktreeInfo {
+	    path: string;
+	    head: string;
+	    branch: string;
+	    branchRef: string;
+	    isMain: boolean;
+	    isCurrent: boolean;
+	    isDetached: boolean;
+	    isLocked: boolean;
+	    lockReason: string;
+	    isPrunable: boolean;
+	    pruneReason: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreeInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.head = source["head"];
+	        this.branch = source["branch"];
+	        this.branchRef = source["branchRef"];
+	        this.isMain = source["isMain"];
+	        this.isCurrent = source["isCurrent"];
+	        this.isDetached = source["isDetached"];
+	        this.isLocked = source["isLocked"];
+	        this.lockReason = source["lockReason"];
+	        this.isPrunable = source["isPrunable"];
+	        this.pruneReason = source["pruneReason"];
+	    }
+	}
 	export class RepoState {
 	    mode: string;
 	    conflictFiles: string[];
@@ -1098,6 +1130,8 @@ export namespace git {
 	    behind: number;
 	    remotes: string[];
 	    state: RepoState;
+	    mainRepoPath: string;
+	    worktrees: WorktreeInfo[];
 	    localBranches: BranchInfo[];
 	    remoteBranches: BranchInfo[];
 	    stashes: StashEntry[];
@@ -1123,6 +1157,8 @@ export namespace git {
 	        this.behind = source["behind"];
 	        this.remotes = source["remotes"];
 	        this.state = this.convertValues(source["state"], RepoState);
+	        this.mainRepoPath = source["mainRepoPath"];
+	        this.worktrees = this.convertValues(source["worktrees"], WorktreeInfo);
 	        this.localBranches = this.convertValues(source["localBranches"], BranchInfo);
 	        this.remoteBranches = this.convertValues(source["remoteBranches"], BranchInfo);
 	        this.stashes = this.convertValues(source["stashes"], StashEntry);
@@ -1151,6 +1187,108 @@ export namespace git {
 		}
 	}
 	
+	
+	export class WorktreeCreateRequest {
+	    repoPath: string;
+	    targetPath: string;
+	    mode: string;
+	    branchName: string;
+	    startPoint: string;
+	    copyEnvFiles: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreeCreateRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.repoPath = source["repoPath"];
+	        this.targetPath = source["targetPath"];
+	        this.mode = source["mode"];
+	        this.branchName = source["branchName"];
+	        this.startPoint = source["startPoint"];
+	        this.copyEnvFiles = source["copyEnvFiles"];
+	    }
+	}
+	export class WorktreeCreateResult {
+	    result: OpResult;
+	    path: string;
+	    branch: string;
+	    copiedEnvFiles: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreeCreateResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.result = this.convertValues(source["result"], OpResult);
+	        this.path = source["path"];
+	        this.branch = source["branch"];
+	        this.copiedEnvFiles = source["copiedEnvFiles"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	export class WorktreeRemoveRequest {
+	    mainRepoPath: string;
+	    targetPath: string;
+	    force: boolean;
+	    deleteBranch: boolean;
+	    forceDeleteBranch: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreeRemoveRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.mainRepoPath = source["mainRepoPath"];
+	        this.targetPath = source["targetPath"];
+	        this.force = source["force"];
+	        this.deleteBranch = source["deleteBranch"];
+	        this.forceDeleteBranch = source["forceDeleteBranch"];
+	    }
+	}
+	export class WorktreeStatusSummary {
+	    exists: boolean;
+	    changeCount: number;
+	    untrackedCount: number;
+	    branchMerged: boolean;
+	    isProtectedBranch: boolean;
+	    branch: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreeStatusSummary(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.exists = source["exists"];
+	        this.changeCount = source["changeCount"];
+	        this.untrackedCount = source["untrackedCount"];
+	        this.branchMerged = source["branchMerged"];
+	        this.isProtectedBranch = source["isProtectedBranch"];
+	        this.branch = source["branch"];
+	    }
+	}
 
 }
 
@@ -1218,6 +1356,7 @@ export namespace main {
 	export class WorkspaceDirInfo {
 	    path: string;
 	    isGitRepo: boolean;
+	    mainRepoPath: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new WorkspaceDirInfo(source);
@@ -1227,6 +1366,7 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.path = source["path"];
 	        this.isGitRepo = source["isGitRepo"];
+	        this.mainRepoPath = source["mainRepoPath"];
 	    }
 	}
 
@@ -2002,6 +2142,7 @@ export namespace state {
 	    apiKey: string;
 	    model: string;
 	    commitStyle: string;
+	    detailedCommit: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new AIConfig(source);
@@ -2015,6 +2156,21 @@ export namespace state {
 	        this.apiKey = source["apiKey"];
 	        this.model = source["model"];
 	        this.commitStyle = source["commitStyle"];
+	        this.detailedCommit = source["detailedCommit"];
+	    }
+	}
+	export class WorktreePrefs {
+	    copyEnvFiles: boolean;
+	    inheritNeverCommit: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WorktreePrefs(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.copyEnvFiles = source["copyEnvFiles"];
+	        this.inheritNeverCommit = source["inheritNeverCommit"];
 	    }
 	}
 	export class AppState {
@@ -2028,6 +2184,8 @@ export namespace state {
 	    rightPanelWidth: number;
 	    defaultPullStrategy: string;
 	    neverCommitFiles: Record<string, Array<string>>;
+	    activeWorktreeByMainRepo: Record<string, string>;
+	    worktreePrefs: WorktreePrefs;
 	    ai: AIConfig;
 	
 	    static createFrom(source: any = {}) {
@@ -2046,6 +2204,8 @@ export namespace state {
 	        this.rightPanelWidth = source["rightPanelWidth"];
 	        this.defaultPullStrategy = source["defaultPullStrategy"];
 	        this.neverCommitFiles = source["neverCommitFiles"];
+	        this.activeWorktreeByMainRepo = source["activeWorktreeByMainRepo"];
+	        this.worktreePrefs = this.convertValues(source["worktreePrefs"], WorktreePrefs);
 	        this.ai = this.convertValues(source["ai"], AIConfig);
 	    }
 	

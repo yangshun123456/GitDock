@@ -7,12 +7,33 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"gitdock/internal/git"
 	"gitdock/internal/state"
 )
 
-const maxDiffBudgetChars = 18000
+const (
+	maxDiffBudgetChars         = 18000
+	maxDetailedDiffBudgetChars = 40000
+	maxDetailedPerFileChars    = 4500
+	minDetailedPerFileChars    = 800
+	defaultUntrackedSnippetCap = 3000
+)
+
+func truncateUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
+}
 
 // CommitSuggestion is returned by AI Commit Message generation (A1).
 type CommitSuggestion struct {
@@ -103,6 +124,13 @@ func isIgnoredForAI(filePath string, excludeSet map[string]bool) bool {
 }
 
 func collectRepoDiff(ctx context.Context, repoPath string, excludePaths []string) (diffText string, sourceMode string, err error) {
+	return collectRepoDiffWithBudget(ctx, repoPath, excludePaths, maxDiffBudgetChars, false)
+}
+
+func collectRepoDiffWithBudget(ctx context.Context, repoPath string, excludePaths []string, totalBudget int, detailed bool) (diffText string, sourceMode string, err error) {
+	if totalBudget <= 0 {
+		totalBudget = maxDiffBudgetChars
+	}
 	excludeSet := make(map[string]bool, len(excludePaths))
 	for _, p := range excludePaths {
 		excludeSet[p] = true
@@ -147,14 +175,30 @@ func collectRepoDiff(ctx context.Context, repoPath string, excludePaths []string
 	}
 	sb.WriteString("\nDiff:\n")
 
-	for _, c := range selected {
-		if sb.Len() >= maxDiffBudgetChars {
+	for idx, c := range selected {
+		remain := totalBudget - sb.Len()
+		if remain <= 0 {
 			sb.WriteString("\n... [已达到字符预算上限，其余文件变更已省略]\n")
 			break
 		}
+		perFileCap := defaultUntrackedSnippetCap
+		if detailed {
+			remainingFiles := len(selected) - idx
+			perFileCap = remain / remainingFiles
+			if perFileCap < minDetailedPerFileChars {
+				perFileCap = minDetailedPerFileChars
+			}
+			if perFileCap > maxDetailedPerFileChars {
+				perFileCap = maxDetailedPerFileChars
+			}
+			if perFileCap > remain {
+				perFileCap = remain
+			}
+		}
+
 		var out string
 		if c.Status == "??" {
-			out = renderUntrackedDiffSnippet(ctx, repoPath, c.Path)
+			out = renderUntrackedDiffSnippet(ctx, repoPath, c.Path, perFileCap)
 		} else if hasHead {
 			out, _, _, _ = git.RunGit(ctx, repoPath, "diff", "HEAD", "--no-color", "--unified=3", "--", c.Path)
 			if strings.TrimSpace(out) == "" && c.Staged {
@@ -163,15 +207,24 @@ func collectRepoDiff(ctx context.Context, repoPath string, excludePaths []string
 		} else {
 			out, _, _, _ = git.RunGit(ctx, repoPath, "diff", "--cached", "--no-color", "--unified=3", "--", c.Path)
 			if strings.TrimSpace(out) == "" {
-				out = renderUntrackedDiffSnippet(ctx, repoPath, c.Path)
+				out = renderUntrackedDiffSnippet(ctx, repoPath, c.Path, perFileCap)
 			}
 		}
 		if strings.TrimSpace(out) == "" {
 			continue
 		}
-		remain := maxDiffBudgetChars - sb.Len()
+		if detailed {
+			if len(out) > perFileCap {
+				sb.WriteString(truncateUTF8(out, perFileCap))
+				sb.WriteString("\n... [file diff truncated]\n\n")
+			} else {
+				sb.WriteString(out)
+				sb.WriteString("\n")
+			}
+			continue
+		}
 		if len(out) > remain {
-			sb.WriteString(out[:remain])
+			sb.WriteString(truncateUTF8(out, remain))
 			sb.WriteString("\n... [diff truncated]\n")
 			break
 		}
@@ -182,7 +235,10 @@ func collectRepoDiff(ctx context.Context, repoPath string, excludePaths []string
 	return sb.String(), sourceMode, nil
 }
 
-func renderUntrackedDiffSnippet(ctx context.Context, repoPath, filePath string) string {
+func renderUntrackedDiffSnippet(ctx context.Context, repoPath, filePath string, maxChars int) string {
+	if maxChars <= 0 {
+		maxChars = defaultUntrackedSnippetCap
+	}
 	fd, dErr := git.GetDiff(ctx, repoPath, filePath, "unstaged", "")
 	if dErr != nil || fd.IsBinary || fd.TooLarge {
 		return ""
@@ -192,7 +248,7 @@ func renderUntrackedDiffSnippet(ctx context.Context, repoPath, filePath string) 
 	for _, h := range fd.Hunks {
 		for _, l := range h.Lines {
 			fb.WriteString("+" + l.Content + "\n")
-			if fb.Len() > 3000 {
+			if fb.Len() > maxChars {
 				fb.WriteString("... [truncated]\n")
 				return fb.String()
 			}
@@ -201,15 +257,29 @@ func renderUntrackedDiffSnippet(ctx context.Context, repoPath, filePath string) 
 	return fb.String()
 }
 
-// GenerateCommitMessage inspects staged (or fallback unstaged) diffs and asks AI for a commit summary & description.
-func GenerateCommitMessage(ctx context.Context, cfg state.AIConfig, repoPath string, excludePaths []string) (CommitSuggestion, error) {
-	diffText, sourceMode, err := collectRepoDiff(ctx, repoPath, excludePaths)
-	if err != nil {
-		return CommitSuggestion{}, err
+func buildCommitMessagePrompts(cfg state.AIConfig, diffText string) (sysPrompt, userPrompt string) {
+	if cfg.DetailedCommit {
+		if cfg.CommitStyle == "conventional-en" {
+			sysPrompt = "Generate a detailed git commit message in English. Use conventional format:\n\n" +
+				"<type>(<scope>): <subject>\n\n" +
+				"Types: feat|fix|docs|style|refactor|test|chore\n" +
+				"Subject: ≤50 chars, imperative mood\n" +
+				"Body: thoroughly list every meaningful change grouped by module, feature, or file area using `- ` bullet points. Do NOT compress multiple unrelated modules into one line or artificially cap at 3 bullets — match the actual scope of changes (e.g., 5-12+ bullets for large multi-file diffs), covering APIs, UI interactions, state/models, config, tests, and docs as applicable.\n\n" +
+				"Return ONLY a JSON object: {\"summary\":\"<type>(<scope>): <subject>\",\"description\":\"<detailed multi-line bullet body>\"}. No markdown fences or extra text."
+			userPrompt = "Code changes:\n" + diffText
+			return sysPrompt, userPrompt
+		}
+		sysPrompt = "请使用简体中文生成详细的 Git 提交信息，严格遵循 Conventional Commits 格式：\n\n" +
+			"<type>(<scope>): <subject>\n\n" +
+			"类型（Types）：feat|fix|docs|style|refactor|test|chore\n" +
+			"范围（scope）：受影响的模块、目录或功能短名（简短小写，如 auth、git、ui）\n" +
+			"主题（Subject）：≤50 字符，简体中文祈使动宾语气（如“新增…/修复…/优化…”），末尾不加句号\n" +
+			"正文（Body）：必须详细展开本次变更，按模块、功能点或文件分组，每条以“- ”开头逐项列出。不要强行压缩成 3 条，也不要把多个互不相关的模块笼统并成一句话；请根据实际改动规模充分列出（如多文件改动时通常 5～12+ 条），尽量覆盖接口/API、组件与交互、状态与模型、配置、测试与文档等关键变更，每条写清改了什么及目的/影响。\n\n" +
+			"严格只输出 JSON 对象：{\"summary\":\"<type>(<scope>): <subject>\",\"description\":\"<详细的多行条目正文>\"}，不要输出任何额外解释或 Markdown 代码块。"
+		userPrompt = "代码变更：\n" + diffText
+		return sysPrompt, userPrompt
 	}
 
-	var sysPrompt string
-	var userPrompt string
 	switch cfg.CommitStyle {
 	case "concise-zh":
 		sysPrompt = "你是资深软件工程师与 Git 提交规范专家。请用简体中文生成符合 Conventional Commits 规范的极简提交信息：\n\n" +
@@ -237,6 +307,21 @@ func GenerateCommitMessage(ctx context.Context, cfg state.AIConfig, repoPath str
 			"严格只输出 JSON 对象：{\"summary\":\"<type>(<scope>): <subject>\",\"description\":\"<可选正文，无则为空字符串>\"}，不要输出任何额外解释或 Markdown 代码块。"
 		userPrompt = "代码变更：\n" + diffText
 	}
+	return sysPrompt, userPrompt
+}
+
+// GenerateCommitMessage inspects staged (or fallback unstaged) diffs and asks AI for a commit summary & description.
+func GenerateCommitMessage(ctx context.Context, cfg state.AIConfig, repoPath string, excludePaths []string) (CommitSuggestion, error) {
+	budget := maxDiffBudgetChars
+	if cfg.DetailedCommit {
+		budget = maxDetailedDiffBudgetChars
+	}
+	diffText, sourceMode, err := collectRepoDiffWithBudget(ctx, repoPath, excludePaths, budget, cfg.DetailedCommit)
+	if err != nil {
+		return CommitSuggestion{}, err
+	}
+
+	sysPrompt, userPrompt := buildCommitMessagePrompts(cfg, diffText)
 
 	raw, err := Complete(ctx, cfg, sysPrompt, userPrompt)
 	if err != nil {

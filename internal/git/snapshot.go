@@ -131,6 +131,7 @@ func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (
 		RepoPath:       repoPath,
 		RepoName:       filepath.Base(repoPath),
 		Remotes:        []string{},
+		Worktrees:      []WorktreeInfo{},
 		LocalBranches:  []BranchInfo{},
 		RemoteBranches: []BranchInfo{},
 		Stashes:        []StashEntry{},
@@ -161,11 +162,13 @@ func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (
 		stashes []StashEntry
 		tags    []string
 		authors []string
-		remotes []string
-		graph   GraphPageResult
+		remotes      []string
+		graph        GraphPageResult
+		worktrees    []WorktreeInfo
+		mainRepoPath string
 	)
 
-	wg.Add(7)
+	wg.Add(8)
 
 	go func() {
 		defer wg.Done()
@@ -205,6 +208,15 @@ func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (
 		}
 	}()
 
+	go func() {
+		defer wg.Done()
+		wts, mainPath, err := ListWorktrees(ctx, repoPath)
+		if err == nil {
+			worktrees = wts
+			mainRepoPath = mainPath
+		}
+	}()
+
 	wg.Wait()
 
 	if statusErr != nil {
@@ -225,6 +237,11 @@ func GetRepoSnapshot(ctx context.Context, repoPath string, filter GraphFilter) (
 	snap.Tags = tags
 	snap.Authors = authors
 	snap.Remotes = remotes
+	snap.MainRepoPath = mainRepoPath
+	if worktrees == nil {
+		worktrees = []WorktreeInfo{}
+	}
+	snap.Worktrees = worktrees
 	snap.Graph = graph
 	return snap, nil
 }

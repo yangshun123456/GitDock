@@ -172,7 +172,9 @@ async function handleAIGenerateCommit() {
     ws.setCommitDraft(res.summary, res.description)
     ws.showNotice({
       type: 'success',
-      message: `AI 已根据已勾选的 ${selectedCommitPaths.value.length} 个文件生成提交信息`
+      message: ws.aiConfig.detailedCommit
+        ? `AI 已根据已勾选的 ${selectedCommitPaths.value.length} 个文件生成详细提交信息`
+        : `AI 已根据已勾选的 ${selectedCommitPaths.value.length} 个文件生成提交信息`
     })
   } catch (err) {
     ws.showNotice({
@@ -1017,7 +1019,11 @@ function abortConflict() {
               class="px-1.5 py-0.5 rounded flex items-center gap-1 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-45"
               style="border: 1px solid rgba(177,92,230,0.45); color: #d6a8ff; background: rgba(177,92,230,0.12);"
               :disabled="aiGeneratingCommit || ws.busyOp"
-              title="使用 AI 根据当前变更生成提交标题和描述"
+              :title="
+                ws.aiConfig.detailedCommit
+                  ? '使用 AI 根据当前变更生成详细提交标题与多条变更说明'
+                  : '使用 AI 根据当前变更生成提交标题和描述'
+              "
               @click="handleAIGenerateCommit"
             >
               <svg
@@ -1032,6 +1038,18 @@ function abortConflict() {
               </svg>
               <span>{{ aiGeneratingCommit ? '生成中' : 'AI 生成' }}</span>
             </button>
+            <label
+              class="flex items-center gap-1 text-xs cursor-pointer shrink-0 select-none"
+              style="color: var(--gk-muted);"
+              title="勾选后 AI 生成将按模块详细展开多条提交说明（自动记住选择）"
+            >
+              <input
+                type="checkbox"
+                :checked="Boolean(ws.aiConfig.detailedCommit)"
+                @change="ws.updateAIConfig({ detailedCommit: ($event.target as HTMLInputElement).checked })"
+              />
+              <span>详细</span>
+            </label>
             <button
               type="button"
               class="px-1.5 py-0.5 rounded hover:bg-[var(--gk-hover)] cursor-pointer"

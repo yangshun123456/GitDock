@@ -106,6 +106,10 @@ export function CreateTerminalInDir(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['CreateTerminalInDir'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function CreateWorktree(arg1) {
+  return window['go']['main']['App']['CreateWorktree'](arg1);
+}
+
 export function DeleteBranch(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeleteBranch'](arg1, arg2, arg3);
 }
@@ -202,6 +206,10 @@ export function InitRepository(arg1) {
   return window['go']['main']['App']['InitRepository'](arg1);
 }
 
+export function InspectWorktreeRemoval(arg1, arg2) {
+  return window['go']['main']['App']['InspectWorktreeRemoval'](arg1, arg2);
+}
+
 export function IsDirectory(arg1) {
   return window['go']['main']['App']['IsDirectory'](arg1);
 }
@@ -218,8 +226,16 @@ export function ListRunningRepos() {
   return window['go']['main']['App']['ListRunningRepos']();
 }
 
+export function ListWorktrees(arg1) {
+  return window['go']['main']['App']['ListWorktrees'](arg1);
+}
+
 export function LoadAppState() {
   return window['go']['main']['App']['LoadAppState']();
+}
+
+export function LockWorktree(arg1, arg2, arg3) {
+  return window['go']['main']['App']['LockWorktree'](arg1, arg2, arg3);
 }
 
 export function MergeBranch(arg1, arg2, arg3) {
@@ -252,6 +268,10 @@ export function PickRepoDirectory() {
 
 export function PickScanDirectory() {
   return window['go']['main']['App']['PickScanDirectory']();
+}
+
+export function PickWorktreeParentDirectory(arg1) {
+  return window['go']['main']['App']['PickWorktreeParentDirectory'](arg1);
 }
 
 export function PreviewMerge(arg1, arg2) {
@@ -390,6 +410,10 @@ export function ProxyUpdateThrottle(arg1) {
   return window['go']['main']['App']['ProxyUpdateThrottle'](arg1);
 }
 
+export function PruneWorktrees(arg1) {
+  return window['go']['main']['App']['PruneWorktrees'](arg1);
+}
+
 export function Pull(arg1, arg2) {
   return window['go']['main']['App']['Pull'](arg1, arg2);
 }
@@ -412,6 +436,10 @@ export function ReadTextFile(arg1, arg2) {
 
 export function RebaseBranch(arg1, arg2) {
   return window['go']['main']['App']['RebaseBranch'](arg1, arg2);
+}
+
+export function RemoveWorktree(arg1) {
+  return window['go']['main']['App']['RemoveWorktree'](arg1);
 }
 
 export function RenameBranch(arg1, arg2, arg3) {
@@ -508,6 +536,10 @@ export function TestAIConnection(arg1) {
 
 export function UndoLastCommitSoft(arg1) {
   return window['go']['main']['App']['UndoLastCommitSoft'](arg1);
+}
+
+export function UnlockWorktree(arg1, arg2) {
+  return window['go']['main']['App']['UnlockWorktree'](arg1, arg2);
 }
 
 export function UnstageFiles(arg1, arg2) {

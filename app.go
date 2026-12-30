@@ -34,8 +34,9 @@ type EnvInfo struct {
 
 // WorkspaceDirInfo describes a validated local folder or Git repository root.
 type WorkspaceDirInfo struct {
-	Path      string `json:"path"`
-	IsGitRepo bool   `json:"isGitRepo"`
+	Path         string `json:"path"`
+	IsGitRepo    bool   `json:"isGitRepo"`
+	MainRepoPath string `json:"mainRepoPath"`
 }
 
 // App exposes Go backend operations to the Wails frontend.
@@ -64,6 +65,13 @@ func (a *App) getCtx() context.Context {
 	a.ctxMu.RLock()
 	defer a.ctxMu.RUnlock()
 	return a.ctx
+}
+
+func (a *App) contextOrBackground() context.Context {
+	if ctx := a.getCtx(); ctx != nil {
+		return ctx
+	}
+	return context.Background()
 }
 
 func (a *App) emitEvent(eventName string, data ...interface{}) {
@@ -366,7 +374,18 @@ func (a *App) ResolveWorkspaceDir(dir string) (WorkspaceDirInfo, error) {
 	if err != nil {
 		return WorkspaceDirInfo{}, err
 	}
-	return WorkspaceDirInfo{Path: resolved, IsGitRepo: isGit}, nil
+	mainRepoPath := resolved
+	if isGit {
+		mainRepoPath, err = git.ResolveMainRepoPath(a.contextOrBackground(), resolved)
+		if err != nil {
+			return WorkspaceDirInfo{}, err
+		}
+	}
+	return WorkspaceDirInfo{
+		Path:         resolved,
+		IsGitRepo:    isGit,
+		MainRepoPath: mainRepoPath,
+	}, nil
 }
 
 // InitRepository runs `git init` in dir to turn a plain folder into a Git repository.
@@ -576,6 +595,58 @@ func (a *App) GetGitCommandLogs(repoPath string) []git.CommandLogEntry {
 
 func (a *App) ClearGitCommandLogs(repoPath string) {
 	git.ClearCommandLogs(repoPath)
+}
+
+// =========================================================================
+// Git Worktree Operations
+// =========================================================================
+
+// ListWorktrees lists all worktrees belonging to the repository containing repoPath.
+func (a *App) ListWorktrees(repoPath string) ([]git.WorktreeInfo, error) {
+	list, _, err := git.ListWorktrees(a.contextOrBackground(), repoPath)
+	return list, err
+}
+
+// CreateWorktree creates a new linked Git worktree and optionally copies root .env files.
+func (a *App) CreateWorktree(req git.WorktreeCreateRequest) git.WorktreeCreateResult {
+	return git.CreateWorktree(a.contextOrBackground(), req)
+}
+
+// InspectWorktreeRemoval inspects dirtiness, merge status, and branch protection before removing a worktree.
+func (a *App) InspectWorktreeRemoval(mainRepoPath, targetPath string) (git.WorktreeStatusSummary, error) {
+	return git.InspectWorktreeRemoval(a.contextOrBackground(), mainRepoPath, targetPath)
+}
+
+// RemoveWorktree removes a linked worktree and optionally deletes its local branch.
+func (a *App) RemoveWorktree(req git.WorktreeRemoveRequest) git.OpResult {
+	return git.RemoveWorktree(a.contextOrBackground(), req)
+}
+
+// LockWorktree locks a linked worktree with an optional reason.
+func (a *App) LockWorktree(repoPath, targetPath, reason string) git.OpResult {
+	return git.LockWorktree(a.contextOrBackground(), repoPath, targetPath, reason)
+}
+
+// UnlockWorktree unlocks a previously locked worktree.
+func (a *App) UnlockWorktree(repoPath, targetPath string) git.OpResult {
+	return git.UnlockWorktree(a.contextOrBackground(), repoPath, targetPath)
+}
+
+// PruneWorktrees prunes stale worktree administrative records.
+func (a *App) PruneWorktrees(repoPath string) git.OpResult {
+	return git.PruneWorktrees(a.contextOrBackground(), repoPath)
+}
+
+// PickWorktreeParentDirectory opens a native directory chooser for picking a worktree parent directory.
+func (a *App) PickWorktreeParentDirectory(defaultDir string) (string, error) {
+	ctx := a.getCtx()
+	if ctx == nil {
+		return "", errors.New("应用上下文尚未就绪")
+	}
+	return wailsruntime.OpenDirectoryDialog(ctx, wailsruntime.OpenDialogOptions{
+		Title:            "选择 Worktree 存放父目录",
+		DefaultDirectory: strings.TrimSpace(defaultDir),
+	})
 }
 
 // =========================================================================

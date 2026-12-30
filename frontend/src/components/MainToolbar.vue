@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import * as api from '../api/wails'
-import type { PullStrategy } from '../api/wails'
+import type { PullStrategy, WorktreeInfo } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useProxyStore } from '../stores/proxy'
 import ChevronIcon from './ChevronIcon.vue'
+import type { OpenCreateWorktreePayload } from './TopRepoTabs.vue'
 
 const props = defineProps<{
   aiOpen?: boolean
@@ -13,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'openPalette'): void
   (e: 'openCreateBranch'): void
+  (e: 'openCreateWorktree', payload: OpenCreateWorktreePayload): void
   (e: 'openCreateStash'): void
   (e: 'requestSoftUndo'): void
   (e: 'requestPush'): void
@@ -30,6 +32,29 @@ const snap = computed(() => ws.activeSnapshot)
 const tab = computed(() => ws.activeTab)
 const activeView = computed(() => tab.value?.activeView || 'git')
 const isNonGit = computed(() => Boolean(snap.value?.notGitRepo))
+
+const localBranchMenuItems = computed(() =>
+  (snap.value?.localBranches || []).map((branch) => ({
+    branch,
+    occupiedWt: branch.isCurrent ? null : ws.worktreeForBranch(branch.name, true)
+  }))
+)
+
+function handleOpenCreateWorktree() {
+  if (!ws.activeMainRepoPath || isNonGit.value) return
+  showBranchMenu.value = false
+  emit('openCreateWorktree', { mainRepoPath: ws.activeMainRepoPath })
+}
+
+function handleSelectLocalBranch(branchName: string, occupiedWt: WorktreeInfo | null) {
+  showBranchMenu.value = false
+  if (occupiedWt) {
+    ws.showNotice({ type: 'info', message: `已切换到分支 ${branchName} 所在的 Worktree` })
+    void ws.switchWorktree(ws.activeMainRepoPath, occupiedWt.path)
+    return
+  }
+  void ws.runGitOp((r) => api.checkoutBranch(r, branchName))
+}
 
 function closeDropdowns() {
   showBranchMenu.value = false
@@ -139,32 +164,61 @@ function toggleCodeView() {
 
         <div
           v-if="showBranchMenu && snap && !isNonGit"
-          class="absolute left-0 top-full mt-1.5 w-68 rounded-lg border shadow-xl z-40 py-1 max-h-72 overflow-y-auto"
+          class="absolute left-0 top-full mt-1.5 w-80 rounded-lg border shadow-xl z-40 py-1 max-h-72 overflow-y-auto"
           style="background: var(--gk-right); border-color: var(--gk-border);"
           @click.stop
         >
-          <div class="px-3 py-2 flex items-center justify-between border-b" style="border-color: var(--gk-divider);">
-            <span class="text-xs" style="color: var(--gk-muted);">切换本地分支</span>
-            <button
-              type="button"
-              class="text-xs font-medium hover:underline cursor-pointer"
-              style="color: var(--gk-teal);"
-              @click="showBranchMenu = false; emit('openCreateBranch')"
-            >
-              + 新建分支
-            </button>
+          <div class="px-3 py-2 flex items-center justify-between gap-2 border-b" style="border-color: var(--gk-divider);">
+            <span class="text-xs shrink-0" style="color: var(--gk-muted);">切换本地分支</span>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                class="text-xs font-medium hover:underline cursor-pointer whitespace-nowrap"
+                style="color: var(--gk-teal);"
+                @click="showBranchMenu = false; emit('openCreateBranch')"
+              >
+                + 新建分支
+              </button>
+              <button
+                type="button"
+                class="text-xs font-medium hover:underline cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-default"
+                style="color: var(--gk-teal);"
+                :disabled="!ws.activeMainRepoPath"
+                title="新建独立 Worktree 工作区"
+                @click="handleOpenCreateWorktree"
+              >
+                + 新建 Worktree
+              </button>
+            </div>
           </div>
           <button
-            v-for="br in snap.localBranches"
-            :key="br.fullName"
+            v-for="item in localBranchMenuItems"
+            :key="item.branch.fullName"
             type="button"
             class="w-full text-left px-3 py-1.5 font-mono-code text-[13px] hover:bg-[var(--gk-hover)] flex items-center justify-between gap-2 cursor-pointer"
-            :style="{ color: br.isCurrent ? 'var(--gk-teal)' : 'var(--gk-text)' }"
-            @click="showBranchMenu = false; ws.runGitOp((r) => api.checkoutBranch(r, br.name))"
+            :style="{ color: item.branch.isCurrent ? 'var(--gk-teal)' : 'var(--gk-text)' }"
+            :title="
+              item.occupiedWt
+                ? `分支 ${item.branch.name} 已在 Worktree 打开：${item.occupiedWt.path}（点击跳转）`
+                : item.branch.isCurrent
+                  ? '当前分支'
+                  : `切换到 ${item.branch.name}`
+            "
+            @click="handleSelectLocalBranch(item.branch.name, item.occupiedWt)"
           >
-            <span class="truncate">{{ br.isCurrent ? '✓ ' : '' }}{{ br.name }}</span>
-            <span class="text-xs" style="color: var(--gk-dim);">
-              {{ br.ahead ? `↑${br.ahead}` : '' }} {{ br.behind ? `↓${br.behind}` : '' }}
+            <span class="truncate min-w-0">{{ item.branch.isCurrent ? '✓ ' : '' }}{{ item.branch.name }}</span>
+            <span class="flex items-center gap-1.5 shrink-0">
+              <span
+                v-if="item.occupiedWt"
+                class="px-1.5 py-0.5 rounded text-[10px] leading-none font-sans font-medium"
+                style="background: rgba(63, 182, 198, 0.16); color: var(--gk-teal); border: 1px solid rgba(63, 182, 198, 0.35);"
+                :title="`已在 Worktree 打开：${item.occupiedWt.path}`"
+              >
+                ⎇ 已开
+              </span>
+              <span v-if="item.branch.ahead || item.branch.behind" class="text-xs" style="color: var(--gk-dim);">
+                {{ item.branch.ahead ? `↑${item.branch.ahead}` : '' }} {{ item.branch.behind ? `↓${item.branch.behind}` : '' }}
+              </span>
             </span>
           </button>
         </div>

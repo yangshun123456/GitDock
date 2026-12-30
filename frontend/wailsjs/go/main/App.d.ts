@@ -62,6 +62,8 @@ export function CreateTerminal(arg1:string,arg2:string,arg3:number,arg4:number):
 
 export function CreateTerminalInDir(arg1:string,arg2:string,arg3:string,arg4:string,arg5:number,arg6:number):Promise<terminal.SessionInfo>;
 
+export function CreateWorktree(arg1:git.WorktreeCreateRequest):Promise<git.WorktreeCreateResult>;
+
 export function DeleteBranch(arg1:string,arg2:string,arg3:boolean):Promise<git.OpResult>;
 
 export function DeleteEntry(arg1:string,arg2:string):Promise<void>;
@@ -110,6 +112,8 @@ export function ImportExternalPaths(arg1:string,arg2:string,arg3:Array<string>):
 
 export function InitRepository(arg1:string):Promise<git.OpResult>;
 
+export function InspectWorktreeRemoval(arg1:string,arg2:string):Promise<git.WorktreeStatusSummary>;
+
 export function IsDirectory(arg1:string):Promise<boolean>;
 
 export function ListDirectory(arg1:string,arg2:string,arg3:boolean):Promise<Array<fs.FileEntry>>;
@@ -118,7 +122,11 @@ export function ListImportPathCandidates(arg1:string,arg2:string,arg3:string):Pr
 
 export function ListRunningRepos():Promise<Array<string>>;
 
+export function ListWorktrees(arg1:string):Promise<Array<git.WorktreeInfo>>;
+
 export function LoadAppState():Promise<state.AppState>;
+
+export function LockWorktree(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
 
 export function MergeBranch(arg1:string,arg2:string,arg3:boolean):Promise<git.OpResult>;
 
@@ -135,6 +143,8 @@ export function PickFilesToImport(arg1:string,arg2:string):Promise<Array<string>
 export function PickRepoDirectory():Promise<string>;
 
 export function PickScanDirectory():Promise<string>;
+
+export function PickWorktreeParentDirectory(arg1:string):Promise<string>;
 
 export function PreviewMerge(arg1:string,arg2:string):Promise<git.MergePreview>;
 
@@ -204,6 +214,8 @@ export function ProxyUpdateAppFilter(arg1:string,arg2:Array<string>):Promise<voi
 
 export function ProxyUpdateThrottle(arg1:proxy.ThrottleConfig):Promise<void>;
 
+export function PruneWorktrees(arg1:string):Promise<git.OpResult>;
+
 export function Pull(arg1:string,arg2:string):Promise<git.OpResult>;
 
 export function Push(arg1:string,arg2:string,arg3:boolean):Promise<git.OpResult>;
@@ -215,6 +227,8 @@ export function ReadExternalFile(arg1:string):Promise<fs.TextFileContent>;
 export function ReadTextFile(arg1:string,arg2:string):Promise<fs.TextFileContent>;
 
 export function RebaseBranch(arg1:string,arg2:string):Promise<git.OpResult>;
+
+export function RemoveWorktree(arg1:git.WorktreeRemoveRequest):Promise<git.OpResult>;
 
 export function RenameBranch(arg1:string,arg2:string,arg3:string):Promise<git.OpResult>;
 
@@ -263,6 +277,8 @@ export function StashPush(arg1:string,arg2:string):Promise<git.OpResult>;
 export function TestAIConnection(arg1:state.AIConfig):Promise<ai.TestResult>;
 
 export function UndoLastCommitSoft(arg1:string):Promise<git.OpResult>;
+
+export function UnlockWorktree(arg1:string,arg2:string):Promise<git.OpResult>;
 
 export function UnstageFiles(arg1:string,arg2:Array<string>):Promise<git.OpResult>;
 

@@ -25,27 +25,36 @@ const (
 
 // AIConfig persists model provider, API protocol, endpoint, credentials, and commit message style.
 type AIConfig struct {
-	Protocol    string `json:"protocol"`    // openai | anthropic | gemini
-	Provider    string `json:"provider"`    // deepseek | openai | anthropic | gemini | qwen | siliconflow | zhipu | ollama | custom
-	BaseURL     string `json:"baseUrl"`
-	APIKey      string `json:"apiKey"`
-	Model       string `json:"model"`
-	CommitStyle string `json:"commitStyle"` // conventional-zh | concise-zh | conventional-en
+	Protocol       string `json:"protocol"`       // openai | anthropic | gemini
+	Provider       string `json:"provider"`       // deepseek | openai | anthropic | gemini | qwen | siliconflow | zhipu | ollama | custom
+	BaseURL        string `json:"baseUrl"`
+	APIKey         string `json:"apiKey"`
+	Model          string `json:"model"`
+	CommitStyle    string `json:"commitStyle"`    // conventional-zh | concise-zh | conventional-en
+	DetailedCommit bool   `json:"detailedCommit"` // persist "详细" checkbox state for AI commit message generation
 }
 
-// AppState persists open repository tabs, active tab, UI theme, font preferences, panel widths, never-commit lists, AI config, and workspace scan root.
+// WorktreePrefs persists user preferences for Git worktree creation workflows.
+type WorktreePrefs struct {
+	CopyEnvFiles       bool `json:"copyEnvFiles"`
+	InheritNeverCommit bool `json:"inheritNeverCommit"`
+}
+
+// AppState persists open repository tabs, active tab, UI theme, font preferences, panel widths, never-commit lists, active worktree mapping, worktree preferences, AI config, and workspace scan root.
 type AppState struct {
-	OpenRepos        []string            `json:"openRepos"`
-	ActiveRepo       string              `json:"activeRepo"`
-	Theme            string              `json:"theme"`
-	DefaultScanDir   string              `json:"defaultScanDir"`
-	UIFontSize       int                 `json:"uiFontSize"`
-	CodeFontSize     int                 `json:"codeFontSize"`
-	LeftSidebarWidth    int                 `json:"leftSidebarWidth"`
-	RightPanelWidth     int                 `json:"rightPanelWidth"`
-	DefaultPullStrategy string              `json:"defaultPullStrategy"`
-	NeverCommitFiles    map[string][]string `json:"neverCommitFiles"`
-	AI                  AIConfig            `json:"ai"`
+	OpenRepos                []string            `json:"openRepos"`
+	ActiveRepo               string              `json:"activeRepo"`
+	Theme                    string              `json:"theme"`
+	DefaultScanDir           string              `json:"defaultScanDir"`
+	UIFontSize               int                 `json:"uiFontSize"`
+	CodeFontSize             int                 `json:"codeFontSize"`
+	LeftSidebarWidth         int                 `json:"leftSidebarWidth"`
+	RightPanelWidth          int                 `json:"rightPanelWidth"`
+	DefaultPullStrategy      string              `json:"defaultPullStrategy"`
+	NeverCommitFiles         map[string][]string `json:"neverCommitFiles"`
+	ActiveWorktreeByMainRepo map[string]string   `json:"activeWorktreeByMainRepo"`
+	WorktreePrefs            WorktreePrefs       `json:"worktreePrefs"`
+	AI                       AIConfig            `json:"ai"`
 }
 
 // Store reads and atomically writes AppState to a JSON config file.
@@ -80,15 +89,17 @@ func defaultAIConfig() AIConfig {
 
 func defaultState() AppState {
 	return AppState{
-		OpenRepos:        []string{},
-		Theme:            "dark",
-		UIFontSize:       DefaultUIFontSize,
-		CodeFontSize:     DefaultCodeFontSize,
-		LeftSidebarWidth:    DefaultLeftSidebarWidth,
-		RightPanelWidth:     DefaultRightPanelWidth,
-		DefaultPullStrategy: DefaultPullStrategy,
-		NeverCommitFiles:    map[string][]string{},
-		AI:                  defaultAIConfig(),
+		OpenRepos:                []string{},
+		Theme:                    "dark",
+		UIFontSize:               DefaultUIFontSize,
+		CodeFontSize:             DefaultCodeFontSize,
+		LeftSidebarWidth:         DefaultLeftSidebarWidth,
+		RightPanelWidth:          DefaultRightPanelWidth,
+		DefaultPullStrategy:      DefaultPullStrategy,
+		NeverCommitFiles:         map[string][]string{},
+		ActiveWorktreeByMainRepo: map[string]string{},
+		WorktreePrefs:            WorktreePrefs{},
+		AI:                       defaultAIConfig(),
 	}
 }
 
@@ -98,6 +109,9 @@ func normalizeState(st *AppState) {
 	}
 	if st.NeverCommitFiles == nil {
 		st.NeverCommitFiles = map[string][]string{}
+	}
+	if st.ActiveWorktreeByMainRepo == nil {
+		st.ActiveWorktreeByMainRepo = map[string]string{}
 	}
 	if st.Theme != "light" && st.Theme != "dark" {
 		st.Theme = "dark"

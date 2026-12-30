@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import * as api from '../api/wails'
-import type { BranchInfo, FileEntry, StashEntry } from '../api/wails'
+import type { BranchInfo, FileEntry, StashEntry, WorktreeInfo } from '../api/wails'
 import { useWorkspaceStore, type FileClipboardEntry } from '../stores/workspace'
 import { isExternalFileKey } from '../utils/externalFile'
 import {
@@ -21,6 +21,7 @@ import { isMacPlatform, modKeyLabel } from '../utils/platform'
 import ChevronIcon from './ChevronIcon.vue'
 import CloudIcon from './CloudIcon.vue'
 import MenuIcon from './MenuIcon.vue'
+import type { OpenCreateWorktreePayload } from './TopRepoTabs.vue'
 
 const emit = defineEmits<{
   (e: 'requestDeleteBranch', branchName: string): void
@@ -29,6 +30,7 @@ const emit = defineEmits<{
   (e: 'requestRebaseBranch', targetBranch: string): void
   (e: 'requestCreateBranch', startPoint: string): void
   (e: 'requestRenameBranch', branchName: string): void
+  (e: 'openCreateWorktree', payload: OpenCreateWorktreePayload): void
   (e: 'requestPush'): void
   (e: 'openCreateStash'): void
   (e: 'requestDropStash', stashRef: string, message: string): void
@@ -399,10 +401,24 @@ const filteredLocal = computed(() => {
   return (snap.value?.localBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q))
 })
 
+const filteredLocalItems = computed(() =>
+  filteredLocal.value.map((branch) => ({
+    branch,
+    occupiedWt: branch.isCurrent ? null : ws.worktreeForBranch(branch.name, true)
+  }))
+)
+
 const filteredRemote = computed(() => {
   const q = filterText.value.trim().toLowerCase()
   return (snap.value?.remoteBranches || []).filter((b) => !q || b.name.toLowerCase().includes(q))
 })
+
+const filteredRemoteItems = computed(() =>
+  filteredRemote.value.map((branch) => ({
+    branch,
+    occupiedWt: ws.worktreeForRemoteBranch(branch.name)
+  }))
+)
 
 const filteredStashes = computed(() => {
   const q = filterText.value.trim().toLowerCase()
@@ -482,7 +498,7 @@ function openContextMenu(e: MouseEvent, target: SidebarMenuTarget) {
           ? 260
           : target.kind === 'tag'
             ? 300
-            : 340
+            : 380
   const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8))
   const y = Math.max(8, Math.min(e.clientY, window.innerHeight - estH - 8))
   contextMenu.value = { x, y, target }
@@ -884,6 +900,62 @@ function remoteLocalShortName(remoteRef: string): string {
   return idx > 0 && idx < remoteRef.length - 1 ? remoteRef.slice(idx + 1) : remoteRef
 }
 
+const contextLocalOccupiedWt = computed<WorktreeInfo | null>(() => {
+  const t = contextMenu.value?.target
+  if (!t || t.kind !== 'local-branch' || t.branch.isCurrent) return null
+  return ws.worktreeForBranch(t.branch.name, true)
+})
+
+const contextRemoteOccupiedWt = computed<WorktreeInfo | null>(() => {
+  const t = contextMenu.value?.target
+  if (!t || t.kind !== 'remote-branch') return null
+  return ws.worktreeForRemoteBranch(t.branch.name)
+})
+
+function jumpToWorktree(branchLabel: string, wt: WorktreeInfo) {
+  closeContextMenu()
+  if (!ws.activeMainRepoPath) return
+  ws.showNotice({ type: 'info', message: `已切换到分支 ${branchLabel} 所在的 Worktree` })
+  void ws.switchWorktree(ws.activeMainRepoPath, wt.path)
+}
+
+function handleLocalBranchDblClick(branch: BranchInfo, occupiedWt: WorktreeInfo | null) {
+  if (branch.isCurrent) return
+  if (occupiedWt) {
+    jumpToWorktree(branch.name, occupiedWt)
+    return
+  }
+  void ws.runGitOp((r) => api.checkoutBranch(r, branch.name))
+}
+
+function handleRemoteBranchDblClick(branch: BranchInfo, occupiedWt: WorktreeInfo | null) {
+  if (occupiedWt) {
+    jumpToWorktree(branch.name, occupiedWt)
+    return
+  }
+  void ws.runGitOp((r) => api.checkoutRemoteBranch(r, branch.name))
+}
+
+function openCreateWorktreeFromLocal(branchName: string) {
+  closeContextMenu()
+  if (!ws.activeMainRepoPath || snap.value?.notGitRepo) return
+  emit('openCreateWorktree', {
+    mainRepoPath: ws.activeMainRepoPath,
+    initialMode: 'new-branch',
+    initialStartPoint: branchName
+  })
+}
+
+function openCreateWorktreeFromRemote(remoteRef: string) {
+  closeContextMenu()
+  if (!ws.activeMainRepoPath || snap.value?.notGitRepo) return
+  emit('openCreateWorktree', {
+    mainRepoPath: ws.activeMainRepoPath,
+    initialMode: 'remote-tracking',
+    initialStartPoint: remoteRef
+  })
+}
+
 function runCheckoutLocal(branchName: string) {
   closeContextMenu()
   void ws.runGitOp((r) => api.checkoutBranch(r, branchName))
@@ -1241,56 +1313,71 @@ onBeforeUnmount(() => {
           </button>
           <div v-if="openSections.local">
             <div
-              v-for="b in filteredLocal"
-              :key="b.fullName"
+              v-for="item in filteredLocalItems"
+              :key="item.branch.fullName"
               class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1 hover:bg-[var(--gk-hover)] cursor-pointer"
               :style="
-                b.isCurrent
+                item.branch.isCurrent
                   ? 'background: var(--gk-select);'
-                  : isMenuTarget('local-branch', b.fullName)
+                  : isMenuTarget('local-branch', item.branch.fullName)
                     ? 'background: var(--gk-hover);'
                     : ''
               "
-              @dblclick="!b.isCurrent && ws.runGitOp((r) => api.checkoutBranch(r, b.name))"
-              @contextmenu="openContextMenu($event, { kind: 'local-branch', branch: b })"
+              @dblclick="handleLocalBranchDblClick(item.branch, item.occupiedWt)"
+              @contextmenu="openContextMenu($event, { kind: 'local-branch', branch: item.branch })"
             >
               <div
                 class="flex items-center gap-1.5 min-w-0 font-mono-code text-[13px]"
-                :style="{ color: b.isCurrent ? 'var(--gk-teal)' : 'var(--gk-text)' }"
-                :title="b.isCurrent ? '当前分支' : `双击检出 ${b.name}`"
+                :style="{ color: item.branch.isCurrent ? 'var(--gk-teal)' : 'var(--gk-text)' }"
+                :title="
+                  item.branch.isCurrent
+                    ? '当前分支'
+                    : item.occupiedWt
+                      ? `分支 ${item.branch.name} 已在 Worktree 打开：${item.occupiedWt.path}（双击跳转）`
+                      : `双击检出 ${item.branch.name}`
+                "
               >
-                <span class="shrink-0">{{ b.isCurrent ? '✓' : '◦' }}</span>
-                <span class="truncate">{{ b.name }}</span>
+                <span class="shrink-0">{{ item.branch.isCurrent ? '✓' : '◦' }}</span>
+                <span class="truncate">{{ item.branch.name }}</span>
+                <span
+                  v-if="item.occupiedWt"
+                  class="shrink-0 px-1 py-0.5 rounded text-[10px] leading-none font-sans font-medium"
+                  style="background: rgba(63, 182, 198, 0.16); color: var(--gk-teal); border: 1px solid rgba(63, 182, 198, 0.35);"
+                  :title="`已在 Worktree 打开：${item.occupiedWt.path}`"
+                >
+                  ⎇ 已开
+                </span>
               </div>
 
               <div class="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   class="px-1 rounded text-xs cursor-pointer"
-                  :class="isRefFiltered(b.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
-                  :style="{ color: isRefFiltered(b.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+                  :class="isRefFiltered(item.branch.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
+                  :style="{ color: isRefFiltered(item.branch.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
                   title="在图谱中过滤/只看该分支"
-                  @click.stop="ws.toggleBranchFilter(b.fullName)"
+                  @click.stop="ws.toggleBranchFilter(item.branch.fullName)"
                 >
                   👁
                 </button>
                 <button
-                  v-if="!b.isCurrent"
+                  v-if="!item.branch.isCurrent"
                   type="button"
                   class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 hover:underline cursor-pointer"
                   style="color: var(--gk-blue);"
                   title="预览差异并合并到当前分支"
-                  @click.stop="emit('requestMergeBranch', b.name)"
+                  @click.stop="emit('requestMergeBranch', item.branch.name)"
                 >
                   合并
                 </button>
                 <button
-                  v-if="!b.isCurrent"
+                  v-if="!item.branch.isCurrent"
                   type="button"
-                  class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer"
+                  class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                   style="color: var(--gk-red);"
-                  title="删除本地分支"
-                  @click.stop="emit('requestDeleteBranch', b.name)"
+                  :disabled="Boolean(item.occupiedWt)"
+                  :title="item.occupiedWt ? `已在 Worktree 打开，无法直接删除：${item.occupiedWt.path}` : '删除本地分支'"
+                  @click.stop="!item.occupiedWt && emit('requestDeleteBranch', item.branch.name)"
                 >
                   删
                 </button>
@@ -1316,26 +1403,40 @@ onBeforeUnmount(() => {
           </button>
           <div v-if="openSections.remote">
             <div
-              v-for="rb in filteredRemote"
-              :key="rb.fullName"
+              v-for="item in filteredRemoteItems"
+              :key="item.branch.fullName"
               class="group pl-4 pr-2 py-1.5 flex items-center justify-between gap-1 hover:bg-[var(--gk-hover)] cursor-pointer"
-              :style="isMenuTarget('remote-branch', rb.fullName) ? 'background: var(--gk-hover);' : ''"
-              :title="`${rb.name}（双击检出为本地分支，右键查看更多操作）`"
-              @dblclick="ws.runGitOp((r) => api.checkoutRemoteBranch(r, rb.name))"
-              @contextmenu="openContextMenu($event, { kind: 'remote-branch', branch: rb })"
+              :style="isMenuTarget('remote-branch', item.branch.fullName) ? 'background: var(--gk-hover);' : ''"
+              :title="
+                item.occupiedWt
+                  ? `${item.branch.name} 已在 Worktree 打开：${item.occupiedWt.path}（双击跳转）`
+                  : `${item.branch.name}（双击检出为本地分支，右键查看更多操作）`
+              "
+              @dblclick="handleRemoteBranchDblClick(item.branch, item.occupiedWt)"
+              @contextmenu="openContextMenu($event, { kind: 'remote-branch', branch: item.branch })"
             >
-              <span class="font-mono-code text-[13px] truncate inline-flex items-center gap-1.5 min-w-0" style="color: var(--gk-muted);" :title="rb.name">
-                <CloudIcon style="color: var(--gk-blue);" />
-                <span class="truncate">{{ rb.name }}</span>
-              </span>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="font-mono-code text-[13px] truncate inline-flex items-center gap-1.5 min-w-0" style="color: var(--gk-muted);" :title="item.branch.name">
+                  <CloudIcon style="color: var(--gk-blue);" />
+                  <span class="truncate">{{ item.branch.name }}</span>
+                </span>
+                <span
+                  v-if="item.occupiedWt"
+                  class="shrink-0 px-1 py-0.5 rounded text-[10px] leading-none font-sans font-medium"
+                  style="background: rgba(63, 182, 198, 0.16); color: var(--gk-teal); border: 1px solid rgba(63, 182, 198, 0.35);"
+                  :title="`已在 Worktree 打开：${item.occupiedWt.path}`"
+                >
+                  ⎇ 已开
+                </span>
+              </div>
               <div class="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   class="px-1 rounded text-xs cursor-pointer"
-                  :class="isRefFiltered(rb.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
-                  :style="{ color: isRefFiltered(rb.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
+                  :class="isRefFiltered(item.branch.fullName) ? 'opacity-100' : 'opacity-0 group-hover:opacity-80'"
+                  :style="{ color: isRefFiltered(item.branch.fullName) ? 'var(--gk-teal)' : 'var(--gk-muted)' }"
                   title="在图谱中过滤该远端分支"
-                  @click.stop="ws.toggleBranchFilter(rb.fullName)"
+                  @click.stop="ws.toggleBranchFilter(item.branch.fullName)"
                 >
                   👁
                 </button>
@@ -1344,7 +1445,7 @@ onBeforeUnmount(() => {
                   class="px-1 rounded text-xs opacity-0 group-hover:opacity-100 hover:underline cursor-pointer"
                   style="color: var(--gk-blue);"
                   title="预览差异并合并到当前分支"
-                  @click.stop="emit('requestMergeBranch', rb.name)"
+                  @click.stop="emit('requestMergeBranch', item.branch.name)"
                 >
                   合并
                 </button>
@@ -1619,7 +1720,7 @@ onBeforeUnmount(() => {
         @contextmenu="ws.selectTreePath(''); focusFileTree(); openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
         @dragover.prevent="dragOverDir = ''"
         @dragleave.self="dragOverDir = null"
-        @drop="dragOverDir = null"
+        @drop.prevent="dragOverDir = null"
       >
         <!-- Highlighted Root Project Bar -->
         <button
@@ -1641,7 +1742,7 @@ onBeforeUnmount(() => {
           @click="ws.selectTreePath(''); focusFileTree(); rootExpanded = !rootExpanded"
           @contextmenu="ws.selectTreePath(''); focusFileTree(); openContextMenu($event, { kind: 'file-entry', entry: null, targetDir: '' })"
           @dragover.prevent.stop="dragOverDir = ''"
-          @drop="dragOverDir = null"
+          @drop.prevent="dragOverDir = null"
         >
           <ChevronIcon :expanded="rootExpanded" style="color: var(--gk-text);" />
           <svg class="w-4 h-4 shrink-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" style="color: var(--gk-text);">
@@ -1687,7 +1788,7 @@ onBeforeUnmount(() => {
           @click="handleTreeItemClick(item.entry, $event)"
           @contextmenu="handleTreeItemContextMenu(item.entry, $event)"
           @dragover.prevent.stop="dragOverDir = item.entry.isDir ? item.entry.relPath : parentDirOf(item.entry.relPath)"
-          @drop="dragOverDir = null"
+          @drop.prevent="dragOverDir = null"
         >
           <span class="flex items-center gap-1.5 min-w-0">
             <!-- Folder Chevron + Folder Icon -->
@@ -1780,10 +1881,27 @@ onBeforeUnmount(() => {
             >
               当前分支
             </span>
+            <span
+              v-else-if="contextLocalOccupiedWt"
+              class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium"
+              style="background: rgba(63,182,198,0.16); color: var(--gk-teal);"
+            >
+              已开 WT
+            </span>
           </div>
 
           <button
-            v-if="!contextMenu.target.branch.isCurrent"
+            v-if="!contextMenu.target.branch.isCurrent && contextLocalOccupiedWt"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer truncate"
+            style="color: var(--gk-teal);"
+            :title="`跳转到 Worktree：${contextLocalOccupiedWt.path}`"
+            @click="jumpToWorktree(contextMenu.target.branch.name, contextLocalOccupiedWt)"
+          >
+            ⎇ 跳转到所在 Worktree
+          </button>
+          <button
+            v-else-if="!contextMenu.target.branch.isCurrent"
             type="button"
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
             :disabled="ws.busyOp"
@@ -1817,6 +1935,15 @@ onBeforeUnmount(() => {
             @click="emit('requestCreateBranch', contextMenu.target.branch.name); closeContextMenu()"
           >
             🌿 基于此分支新建分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            :disabled="!ws.activeMainRepoPath || Boolean(snap?.notGitRepo)"
+            @click="openCreateWorktreeFromLocal(contextMenu.target.branch.name)"
+          >
+            ⎇ 基于此分支新建 Worktree...
           </button>
 
           <template v-if="!contextMenu.target.branch.isCurrent">
@@ -1877,12 +2004,13 @@ onBeforeUnmount(() => {
             <div class="my-1 border-t" style="border-color: var(--gk-divider);" />
             <button
               type="button"
-              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40"
+              class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               style="color: var(--gk-red);"
-              :disabled="ws.busyOp"
-              @click="emit('requestDeleteBranch', contextMenu.target.branch.name); closeContextMenu()"
+              :disabled="ws.busyOp || Boolean(contextLocalOccupiedWt)"
+              :title="contextLocalOccupiedWt ? `该分支已在 Worktree 打开：${contextLocalOccupiedWt.path}` : undefined"
+              @click="!contextLocalOccupiedWt && (emit('requestDeleteBranch', contextMenu.target.branch.name), closeContextMenu())"
             >
-              ✕ 删除本地分支...
+              {{ contextLocalOccupiedWt ? '✕ 删除本地分支（已在 Worktree 打开）' : '✕ 删除本地分支...' }}
             </button>
           </template>
         </template>
@@ -1893,10 +2021,28 @@ onBeforeUnmount(() => {
             <span class="font-mono-code text-xs truncate" style="color: var(--gk-blue);">
               {{ contextMenu.target.branch.name }}
             </span>
-            <span class="shrink-0 text-[10px]" style="color: var(--gk-dim);">远端</span>
+            <span
+              v-if="contextRemoteOccupiedWt"
+              class="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium"
+              style="background: rgba(63,182,198,0.16); color: var(--gk-teal);"
+            >
+              已开 WT
+            </span>
+            <span v-else class="shrink-0 text-[10px]" style="color: var(--gk-dim);">远端</span>
           </div>
 
           <button
+            v-if="contextRemoteOccupiedWt"
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer truncate"
+            style="color: var(--gk-teal);"
+            :title="`跳转到 Worktree：${contextRemoteOccupiedWt.path}`"
+            @click="jumpToWorktree(contextMenu.target.branch.name, contextRemoteOccupiedWt)"
+          >
+            ⎇ 跳转到所在 Worktree
+          </button>
+          <button
+            v-else
             type="button"
             class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 truncate"
             :disabled="ws.busyOp"
@@ -1911,6 +2057,15 @@ onBeforeUnmount(() => {
             @click="emit('requestCreateBranch', contextMenu.target.branch.name); closeContextMenu()"
           >
             🌿 基于此远端分支新建分支...
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left px-3 py-1.5 hover:bg-[var(--gk-hover)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            :disabled="!ws.activeMainRepoPath || Boolean(snap?.notGitRepo)"
+            @click="openCreateWorktreeFromRemote(contextMenu.target.branch.name)"
+          >
+            ⎇ 基于此分支新建 Worktree...
           </button>
 
           <button

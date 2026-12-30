@@ -24,6 +24,7 @@ export interface AIConfig {
   apiKey: string
   model: string
   commitStyle: 'conventional-zh' | 'concise-zh' | 'conventional-en' | string
+  detailedCommit?: boolean
 }
 
 export interface AITestResult {
@@ -94,6 +95,11 @@ export interface AIActionPlan {
 
 export type PullStrategy = 'default' | 'ff-only' | 'rebase' | 'merge' | 'fetch'
 
+export interface WorktreePrefs {
+  copyEnvFiles: boolean
+  inheritNeverCommit: boolean
+}
+
 export interface AppState {
   openRepos: string[]
   activeRepo: string
@@ -105,6 +111,8 @@ export interface AppState {
   rightPanelWidth?: number
   defaultPullStrategy?: PullStrategy | string
   neverCommitFiles?: Record<string, string[]>
+  activeWorktreeByMainRepo?: Record<string, string>
+  worktreePrefs?: WorktreePrefs
   ai?: AIConfig
 }
 
@@ -180,6 +188,55 @@ export interface GraphPageResult {
   hasMore: boolean
 }
 
+export interface WorktreeInfo {
+  path: string
+  head: string
+  branch: string
+  branchRef: string
+  isMain: boolean
+  isCurrent: boolean
+  isDetached: boolean
+  isLocked: boolean
+  lockReason: string
+  isPrunable: boolean
+  pruneReason: string
+}
+
+export type WorktreeCreateMode = 'new-branch' | 'existing-local' | 'remote-tracking'
+
+export interface WorktreeCreateRequest {
+  repoPath: string
+  targetPath: string
+  mode: WorktreeCreateMode | string
+  branchName: string
+  startPoint: string
+  copyEnvFiles: boolean
+}
+
+export interface WorktreeCreateResult {
+  result: OpResult
+  path: string
+  branch: string
+  copiedEnvFiles: string[]
+}
+
+export interface WorktreeRemoveRequest {
+  mainRepoPath: string
+  targetPath: string
+  force: boolean
+  deleteBranch: boolean
+  forceDeleteBranch: boolean
+}
+
+export interface WorktreeStatusSummary {
+  exists: boolean
+  changeCount: number
+  untrackedCount: number
+  branchMerged: boolean
+  isProtectedBranch: boolean
+  branch: string
+}
+
 export interface RepoSnapshot {
   repoPath: string
   repoName: string
@@ -192,6 +249,8 @@ export interface RepoSnapshot {
   behind: number
   remotes: string[]
   state: RepoState
+  mainRepoPath?: string
+  worktrees?: WorktreeInfo[]
   localBranches: BranchInfo[]
   remoteBranches: BranchInfo[]
   stashes: StashEntry[]
@@ -435,12 +494,37 @@ export const cloneRepository = (
 export interface WorkspaceDirInfo {
   path: string
   isGitRepo: boolean
+  mainRepoPath?: string
 }
 
 export const validateRepoRoot = (dir: string): Promise<string> => AppBindings.ValidateRepoRoot(dir)
 export const resolveWorkspaceDir = (dir: string): Promise<WorkspaceDirInfo> => AppBindings.ResolveWorkspaceDir(dir)
 export const initRepository = (dir: string): Promise<OpResult> => AppBindings.InitRepository(dir)
 export const scanWorkspaceRepos = (baseDir: string): Promise<RepoBrief[]> => AppBindings.ScanWorkspaceRepos(baseDir)
+
+export const listWorktrees = (repoPath: string): Promise<WorktreeInfo[]> =>
+  AppBindings.ListWorktrees(repoPath)
+
+export const createWorktree = (req: WorktreeCreateRequest): Promise<WorktreeCreateResult> =>
+  AppBindings.CreateWorktree(req as any)
+
+export const inspectWorktreeRemoval = (mainRepoPath: string, targetPath: string): Promise<WorktreeStatusSummary> =>
+  AppBindings.InspectWorktreeRemoval(mainRepoPath, targetPath)
+
+export const removeWorktree = (req: WorktreeRemoveRequest): Promise<OpResult> =>
+  AppBindings.RemoveWorktree(req as any)
+
+export const lockWorktree = (repoPath: string, targetPath: string, reason = ''): Promise<OpResult> =>
+  AppBindings.LockWorktree(repoPath, targetPath, reason)
+
+export const unlockWorktree = (repoPath: string, targetPath: string): Promise<OpResult> =>
+  AppBindings.UnlockWorktree(repoPath, targetPath)
+
+export const pruneWorktrees = (repoPath: string): Promise<OpResult> =>
+  AppBindings.PruneWorktrees(repoPath)
+
+export const pickWorktreeParentDirectory = (defaultDir = ''): Promise<string> =>
+  AppBindings.PickWorktreeParentDirectory(defaultDir)
 
 export const getRepoSnapshot = (repoPath: string, filter: GraphFilter): Promise<RepoSnapshot> =>
   AppBindings.GetRepoSnapshot(repoPath, filter as any)

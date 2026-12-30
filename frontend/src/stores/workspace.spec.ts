@@ -38,7 +38,15 @@ vi.mock('../api/wails', () => ({
   stashPop: vi.fn(),
   cherryPick: vi.fn(),
   getGitCommandLogs: vi.fn(),
-  clearGitCommandLogs: vi.fn()
+  clearGitCommandLogs: vi.fn(),
+  listWorktrees: vi.fn(),
+  createWorktree: vi.fn(),
+  inspectWorktreeRemoval: vi.fn(),
+  removeWorktree: vi.fn(),
+  lockWorktree: vi.fn(),
+  unlockWorktree: vi.fn(),
+  pruneWorktrees: vi.fn(),
+  pickWorktreeParentDirectory: vi.fn()
 }))
 
 function makeSnapshot(repoPath: string, name: string): RepoSnapshot {
@@ -114,6 +122,7 @@ describe('useWorkspaceStore', () => {
       isBinary: false
     }))
     vi.mocked(api.writeTextFile).mockResolvedValue(undefined)
+    vi.mocked(api.listWorktrees).mockResolvedValue([])
   })
 
   it('retains multi-file tabs, dirty buffers and view mode per repo across tab switches', async () => {
@@ -725,6 +734,50 @@ describe('useWorkspaceStore', () => {
     expect(api.readExternalFile).not.toHaveBeenCalled()
   })
 
+  it('persists and restores the detailedCommit checkbox preference in aiConfig', async () => {
+    vi.mocked(api.getEnvironmentInfo).mockResolvedValueOnce({
+      os: 'darwin',
+      gitVersion: '2.45.0',
+      gitError: '',
+      defaultScanDir: '',
+      shells: []
+    })
+    vi.mocked(api.loadAppState).mockResolvedValueOnce({
+      openRepos: [],
+      activeRepo: '',
+      theme: 'dark',
+      defaultScanDir: '',
+      ai: {
+        protocol: 'openai',
+        provider: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        apiKey: 'sk-test',
+        model: 'deepseek-chat',
+        commitStyle: 'conventional-zh',
+        detailedCommit: true
+      }
+    })
+    const store = useWorkspaceStore()
+    await store.initApp()
+    expect(store.aiConfig.detailedCommit).toBe(true)
+
+    await store.updateAIConfig({ detailedCommit: false })
+    expect(store.aiConfig.detailedCommit).toBe(false)
+    expect(api.saveAppState).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ai: expect.objectContaining({ detailedCommit: false })
+      })
+    )
+
+    await store.updateAIConfig({ detailedCommit: true })
+    expect(store.aiConfig.detailedCommit).toBe(true)
+    expect(api.saveAppState).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ai: expect.objectContaining({ detailedCommit: true })
+      })
+    )
+  })
+
   it('tracks multi-select file tree paths, preserves tree focus when opening from tree, and syncs clipboard on delete/rename', async () => {
     const store = useWorkspaceStore()
     await store.openRepo('/repos/alpha')
@@ -769,5 +822,621 @@ describe('useWorkspaceStore', () => {
     store.handleDeletedTreePath('src/b-renamed.ts')
     expect(store.fileClipboard).toBeNull()
     expect(store.activeTab?.selectedTreePaths).toEqual(['src/c.ts'])
+  })
+
+  it('merges a linked worktree into its main repo group on openRepo', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-login'
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => {
+      if (p === wtPath) {
+        return { path: wtPath, isGitRepo: true, mainRepoPath: mainPath }
+      }
+      return { path: p, isGitRepo: true, mainRepoPath: p }
+    })
+
+    const store = useWorkspaceStore()
+    await store.openRepo(wtPath)
+
+    expect(store.openRepos).toEqual([mainPath])
+    expect(store.activeRepoPath).toBe(wtPath)
+    expect(store.activeMainRepoPath).toBe(mainPath)
+    expect(store.activeWorktreeByMainRepo[mainPath]).toBe(wtPath)
+    expect(api.saveAppState).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        openRepos: [mainPath],
+        activeRepo: wtPath,
+        activeWorktreeByMainRepo: expect.objectContaining({ [mainPath]: wtPath }),
+        worktreePrefs: { copyEnvFiles: false, inheritNeverCommit: false }
+      })
+    )
+  })
+
+  it('deduplicates legacy openRepos containing linked worktrees during initApp state restore', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-a'
+    vi.mocked(api.getEnvironmentInfo).mockResolvedValueOnce({
+      os: 'darwin',
+      gitVersion: '2.45.0',
+      gitError: '',
+      defaultScanDir: '',
+      shells: []
+    })
+    vi.mocked(api.loadAppState).mockResolvedValueOnce({
+      openRepos: [mainPath, wtPath],
+      activeRepo: wtPath,
+      theme: 'dark',
+      defaultScanDir: '',
+      worktreePrefs: { copyEnvFiles: true, inheritNeverCommit: true }
+    })
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => {
+      if (p === wtPath) {
+        return { path: wtPath, isGitRepo: true, mainRepoPath: mainPath }
+      }
+      return { path: p, isGitRepo: true, mainRepoPath: p }
+    })
+
+    const store = useWorkspaceStore()
+    await store.initApp()
+
+    expect(store.openRepos).toEqual([mainPath])
+    expect(store.activeRepoPath).toBe(wtPath)
+    expect(store.activeWorktreeByMainRepo[mainPath]).toBe(wtPath)
+    expect(store.worktreePrefs).toEqual({ copyEnvFiles: true, inheritNeverCommit: true })
+  })
+
+  it('resolves worktreeForBranch and worktreeForRemoteBranch excluding the active worktree', async () => {
+    const mainPath = '/repos/alpha'
+    const wtFeat = '/repos/alpha.worktrees/feat-pay'
+    const wtFix = '/repos/alpha.worktrees/fix-bug'
+    const snap = makeSnapshot(mainPath, 'alpha')
+    snap.mainRepoPath = mainPath
+    snap.worktrees = [
+      {
+        path: mainPath,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtFeat,
+        head: '2222222',
+        branch: 'feat/pay',
+        branchRef: 'refs/heads/feat/pay',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtFix,
+        head: '3333333',
+        branch: 'fix/bug',
+        branchRef: 'refs/heads/fix/bug',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.getRepoSnapshot).mockResolvedValueOnce(snap)
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainPath)
+
+    expect(store.worktreeForBranch('main', true)).toBeNull()
+    expect(store.worktreeForBranch('main', false)?.path).toBe(mainPath)
+    expect(store.worktreeForBranch('feat/pay', true)?.path).toBe(wtFeat)
+    expect(store.worktreeForRemoteBranch('origin/main')).toBeNull()
+    expect(store.worktreeForRemoteBranch('origin/feat/pay')?.path).toBe(wtFeat)
+    expect(store.worktreeForRemoteBranch('refs/remotes/origin/fix/bug')?.path).toBe(wtFix)
+  })
+
+  it('reports hasDirtyInGroup when only an inactive linked worktree has dirtyFiles', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-dirty'
+    const snap = makeSnapshot(mainPath, 'alpha')
+    snap.mainRepoPath = mainPath
+    snap.worktrees = [
+      {
+        path: mainPath,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtPath,
+        head: '2222222',
+        branch: 'feat/dirty',
+        branchRef: 'refs/heads/feat/dirty',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => {
+      if (p === mainPath) return snap
+      return { ...makeSnapshot(p, 'feat-dirty'), mainRepoPath: mainPath, worktrees: snap.worktrees }
+    })
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainPath)
+    await store.switchWorktree(mainPath, wtPath)
+    await store.openCodeTab('src/dirty.ts')
+    store.updateDirtyBuffer('src/dirty.ts', 'unsaved content')
+
+    // Switch back to main repo; active worktree is clean while linked worktree stays dirty
+    await store.switchWorktree(mainPath, mainPath)
+    expect(store.activeRepoPath).toBe(mainPath)
+    expect(store.hasDirtyInRepo(mainPath)).toBe(false)
+    expect(store.hasDirtyInGroup(mainPath)).toBe(true)
+  })
+
+  it('closeRepoGroup removes main repo and all group repoTabs and switches to adjacent main repo', async () => {
+    const mainA = '/repos/alpha'
+    const wtA1 = '/repos/alpha.worktrees/feat-a1'
+    const mainB = '/repos/beta'
+    const snapA = makeSnapshot(mainA, 'alpha')
+    snapA.mainRepoPath = mainA
+    snapA.worktrees = [
+      {
+        path: mainA,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtA1,
+        head: '2222222',
+        branch: 'feat/a1',
+        branchRef: 'refs/heads/feat/a1',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => {
+      if (p === mainA || p === wtA1) return { ...snapA, repoPath: p }
+      return makeSnapshot(p, 'beta')
+    })
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainB)
+    await store.openRepo(mainA)
+    await store.switchWorktree(mainA, wtA1)
+
+    expect(store.openRepos).toEqual([mainB, mainA])
+    expect(store.activeRepoPath).toBe(wtA1)
+    expect(store.repoTabs[mainA]).toBeDefined()
+    expect(store.repoTabs[wtA1]).toBeDefined()
+
+    await store.closeRepoGroup(mainA)
+
+    expect(store.openRepos).toEqual([mainB])
+    expect(store.activeRepoPath).toBe(mainB)
+    expect(store.repoTabs[mainA]).toBeUndefined()
+    expect(store.repoTabs[wtA1]).toBeUndefined()
+    expect(store.mainRepoByWorktree[wtA1]).toBeUndefined()
+    expect(store.activeWorktreeByMainRepo[mainA]).toBeUndefined()
+    expect(store.repoWorktrees[mainA]).toBeUndefined()
+  })
+
+  it('handleWorktreeRemoved clears removed tab/mappings, falls back to mainRepoPath, and refreshes worktrees', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-rm'
+    const mainWt = {
+      path: mainPath,
+      head: '1111111',
+      branch: 'main',
+      branchRef: 'refs/heads/main',
+      isMain: true,
+      isCurrent: true,
+      isDetached: false,
+      isLocked: false,
+      lockReason: '',
+      isPrunable: false,
+      pruneReason: ''
+    }
+    const linkedWt = {
+      path: wtPath,
+      head: '2222222',
+      branch: 'feat/rm',
+      branchRef: 'refs/heads/feat/rm',
+      isMain: false,
+      isCurrent: false,
+      isDetached: false,
+      isLocked: false,
+      lockReason: '',
+      isPrunable: false,
+      pruneReason: ''
+    }
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => {
+      const s = makeSnapshot(p, p === mainPath ? 'alpha' : 'feat-rm')
+      s.mainRepoPath = mainPath
+      s.worktrees = [mainWt, linkedWt]
+      return s
+    })
+    vi.mocked(api.listWorktrees).mockResolvedValueOnce([mainWt])
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainPath)
+    await store.switchWorktree(mainPath, wtPath)
+    expect(store.activeRepoPath).toBe(wtPath)
+
+    await store.handleWorktreeRemoved(mainPath, wtPath)
+
+    expect(store.repoTabs[wtPath]).toBeUndefined()
+    expect(store.mainRepoByWorktree[wtPath]).toBeUndefined()
+    expect(store.activeRepoPath).toBe(mainPath)
+    expect(store.activeWorktreeByMainRepo[mainPath]).toBe(mainPath)
+    expect(api.listWorktrees).toHaveBeenCalledWith(mainPath)
+    expect(store.worktreesForMainRepo(mainPath).map((w) => w.path)).toEqual([mainPath])
+  })
+
+  it('openExternalLocation switches to matching linked worktree instead of opening a flat repo tab', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-ext'
+    const snap = makeSnapshot(mainPath, 'alpha')
+    snap.mainRepoPath = mainPath
+    snap.worktrees = [
+      {
+        path: mainPath,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtPath,
+        head: '2222222',
+        branch: 'feat/ext',
+        branchRef: 'refs/heads/feat/ext',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => ({
+      ...snap,
+      repoPath: p
+    }))
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainPath)
+
+    // Match a file inside the linked worktree
+    await store.openExternalLocation(`${wtPath}/src/index.ts`, 10, 4)
+    expect(store.openRepos).toEqual([mainPath])
+    expect(store.activeRepoPath).toBe(wtPath)
+    expect(store.activeTab?.activeCodeFile).toBe('src/index.ts')
+    expect(store.activeTab?.pendingCodeJump).toMatchObject({ filePath: 'src/index.ts', line: 10, col: 4 })
+
+    // Switch back to main and match the linked worktree directory directly
+    await store.switchWorktree(mainPath, mainPath)
+    vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
+    await store.openExternalLocation(wtPath)
+    expect(store.openRepos).toEqual([mainPath])
+    expect(store.activeRepoPath).toBe(wtPath)
+  })
+
+  it('lazily refreshes worktrees on first switchRepo after restart before validating activeWorktreeByMainRepo', async () => {
+    const mainA = '/repos/alpha'
+    const mainB = '/repos/beta'
+    const wtB = '/repos/beta.worktrees/feat-b'
+    const makeWt = (path: string, branch: string, isMain: boolean, isPrunable = false) => ({
+      path,
+      head: isMain ? '1111111' : '2222222',
+      branch,
+      branchRef: `refs/heads/${branch}`,
+      isMain,
+      isCurrent: isMain,
+      isDetached: false,
+      isLocked: false,
+      lockReason: '',
+      isPrunable,
+      pruneReason: isPrunable ? 'gitdir file points to non-existent location' : ''
+    })
+
+    // Valid persisted active worktree for inactive group mainB
+    vi.mocked(api.getEnvironmentInfo).mockResolvedValueOnce({
+      os: 'darwin',
+      gitVersion: '2.45.0',
+      gitError: '',
+      defaultScanDir: '',
+      shells: []
+    })
+    vi.mocked(api.loadAppState).mockResolvedValueOnce({
+      openRepos: [mainA, mainB],
+      activeRepo: mainA,
+      activeWorktreeByMainRepo: { [mainB]: wtB },
+      theme: 'dark',
+      defaultScanDir: ''
+    })
+    vi.mocked(api.listWorktrees).mockResolvedValueOnce([makeWt(mainB, 'main', true), makeWt(wtB, 'feat/b', false)])
+
+    const store = useWorkspaceStore()
+    await store.initApp()
+    expect(store.activeRepoPath).toBe(mainA)
+    expect(store.activeWorktreeByMainRepo[mainB]).toBe(wtB)
+
+    await store.switchRepo(mainB)
+    expect(api.listWorktrees).toHaveBeenCalledWith(mainB)
+    expect(store.activeRepoPath).toBe(wtB)
+    expect(store.activeWorktreeByMainRepo[mainB]).toBe(wtB)
+
+    // Missing/prunable persisted active worktree falls back cleanly to mainB
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    vi.mocked(api.saveAppState).mockResolvedValue(undefined)
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => ({ path: p, isGitRepo: true }))
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => makeSnapshot(p, p.split('/').pop() || p))
+    vi.mocked(api.getEnvironmentInfo).mockResolvedValueOnce({
+      os: 'darwin',
+      gitVersion: '2.45.0',
+      gitError: '',
+      defaultScanDir: '',
+      shells: []
+    })
+    vi.mocked(api.loadAppState).mockResolvedValueOnce({
+      openRepos: [mainA, mainB],
+      activeRepo: mainA,
+      activeWorktreeByMainRepo: { [mainB]: wtB },
+      theme: 'dark',
+      defaultScanDir: ''
+    })
+    vi.mocked(api.listWorktrees).mockResolvedValueOnce([makeWt(mainB, 'main', true), makeWt(wtB, 'feat/b', false, true)])
+
+    const store2 = useWorkspaceStore()
+    await store2.initApp()
+    await store2.switchRepo(mainB)
+    expect(api.listWorktrees).toHaveBeenCalledWith(mainB)
+    expect(store2.activeRepoPath).toBe(mainB)
+    expect(store2.activeWorktreeByMainRepo[mainB]).toBe(mainB)
+  })
+
+  it('openExternalLocation matches exact Windows directory path ignoring drive-letter casing', async () => {
+    const mainWin = 'C:\\repo'
+    const wtWin = 'C:\\repo.wt'
+    const snap = makeSnapshot(mainWin, 'repo')
+    snap.mainRepoPath = mainWin
+    snap.worktrees = [
+      {
+        path: mainWin,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtWin,
+        head: '2222222',
+        branch: 'feat/win',
+        branchRef: 'refs/heads/feat/win',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => ({
+      path: p,
+      isGitRepo: true,
+      mainRepoPath: mainWin
+    }))
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => ({
+      ...snap,
+      repoPath: p
+    }))
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainWin)
+    vi.mocked(api.isDirectory).mockResolvedValueOnce(true)
+
+    await store.openExternalLocation('c:\\repo.wt')
+    expect(store.openRepos).toEqual([mainWin])
+    expect(store.activeRepoPath).toBe(wtWin)
+  })
+
+  it('matches dirty tabs across Windows drive-letter casing and slash variants in hasDirtyInRepo and hasDirtyInGroup', async () => {
+    const mainWin = 'C:\\repo'
+    const wtWin = 'C:\\repo.wt'
+    const wtVariant = 'c:/repo.wt'
+    const snap = makeSnapshot(mainWin, 'repo')
+    snap.mainRepoPath = mainWin
+    snap.worktrees = [
+      {
+        path: mainWin,
+        head: '1111111',
+        branch: 'main',
+        branchRef: 'refs/heads/main',
+        isMain: true,
+        isCurrent: true,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      },
+      {
+        path: wtWin,
+        head: '2222222',
+        branch: 'feat/win',
+        branchRef: 'refs/heads/feat/win',
+        isMain: false,
+        isCurrent: false,
+        isDetached: false,
+        isLocked: false,
+        lockReason: '',
+        isPrunable: false,
+        pruneReason: ''
+      }
+    ]
+    vi.mocked(api.resolveWorkspaceDir).mockImplementation(async (p) => ({
+      path: p,
+      isGitRepo: true,
+      mainRepoPath: mainWin
+    }))
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => ({
+      ...snap,
+      repoPath: p
+    }))
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainWin)
+    await store.switchWorktree(mainWin, wtVariant)
+    await store.openCodeTab('src/win.ts')
+    store.updateDirtyBuffer('src/win.ts', 'dirty windows buffer')
+
+    expect(store.hasDirtyInRepo(wtWin)).toBe(true)
+    expect(store.hasDirtyInRepo('C:/REPO.WT')).toBe(true)
+    expect(store.hasDirtyInRepo('C:\\repo.wt')).toBe(true)
+    expect(store.hasDirtyInRepo('C:\\other')).toBe(false)
+    expect(store.hasDirtyInGroup(mainWin)).toBe(true)
+    expect(store.hasDirtyInGroup('c:/repo')).toBe(true)
+  })
+
+  it('ignores stale refreshRepo and refreshWorktrees responses resolving after worktree removal or group close', async () => {
+    const mainPath = '/repos/alpha'
+    const wtPath = '/repos/alpha.worktrees/feat-race'
+    const mainWt = {
+      path: mainPath,
+      head: '1111111',
+      branch: 'main',
+      branchRef: 'refs/heads/main',
+      isMain: true,
+      isCurrent: true,
+      isDetached: false,
+      isLocked: false,
+      lockReason: '',
+      isPrunable: false,
+      pruneReason: ''
+    }
+    const linkedWt = {
+      path: wtPath,
+      head: '2222222',
+      branch: 'feat/race',
+      branchRef: 'refs/heads/feat/race',
+      isMain: false,
+      isCurrent: false,
+      isDetached: false,
+      isLocked: false,
+      lockReason: '',
+      isPrunable: false,
+      pruneReason: ''
+    }
+    const bothSnap = makeSnapshot(mainPath, 'alpha')
+    bothSnap.mainRepoPath = mainPath
+    bothSnap.worktrees = [mainWt, linkedWt]
+
+    vi.mocked(api.getRepoSnapshot).mockImplementation(async (p) => ({
+      ...bothSnap,
+      repoPath: p
+    }))
+    vi.mocked(api.listWorktrees).mockResolvedValue([mainWt])
+
+    const store = useWorkspaceStore()
+    await store.openRepo(mainPath)
+    await store.switchWorktree(mainPath, wtPath)
+
+    // 1. Stale refreshRepo for a removed worktree must not resurrect it in repoWorktrees / mainRepoByWorktree
+    let resolveStaleSnap!: (snap: RepoSnapshot) => void
+    vi.mocked(api.getRepoSnapshot).mockImplementationOnce(
+      () =>
+        new Promise<RepoSnapshot>((resolve) => {
+          resolveStaleSnap = resolve
+        })
+    )
+    const staleRepoRefresh = store.refreshRepo(wtPath, true)
+    await store.handleWorktreeRemoved(mainPath, wtPath)
+    resolveStaleSnap({ ...bothSnap, repoPath: wtPath })
+    await staleRepoRefresh
+
+    expect(store.repoTabs[wtPath]).toBeUndefined()
+    expect(store.mainRepoByWorktree[wtPath]).toBeUndefined()
+    expect(store.worktreesForMainRepo(mainPath).map((w) => w.path)).toEqual([mainPath])
+
+    // 2. Stale refreshRepo and refreshWorktrees after closeRepoGroup must not resurrect closed group state
+    let resolveClosedSnap!: (snap: RepoSnapshot) => void
+    vi.mocked(api.getRepoSnapshot).mockImplementationOnce(
+      () =>
+        new Promise<RepoSnapshot>((resolve) => {
+          resolveClosedSnap = resolve
+        })
+    )
+    let resolveClosedList!: (list: api.WorktreeInfo[]) => void
+    vi.mocked(api.listWorktrees).mockImplementationOnce(
+      () =>
+        new Promise<api.WorktreeInfo[]>((resolve) => {
+          resolveClosedList = resolve
+        })
+    )
+    const staleClosedSnapRefresh = store.refreshRepo(mainPath, true)
+    const staleClosedWtRefresh = store.refreshWorktrees(mainPath)
+
+    await store.closeRepoGroup(mainPath)
+    resolveClosedSnap({ ...bothSnap, repoPath: mainPath })
+    resolveClosedList([mainWt, linkedWt])
+    const staleListResult = await staleClosedWtRefresh
+    await staleClosedSnapRefresh
+
+    expect(staleListResult).toEqual([])
+    expect(store.openRepos).toEqual([])
+    expect(store.repoTabs[mainPath]).toBeUndefined()
+    expect(store.repoWorktrees[mainPath]).toBeUndefined()
+    expect(store.mainRepoByWorktree[mainPath]).toBeUndefined()
+    expect(store.mainRepoByWorktree[wtPath]).toBeUndefined()
   })
 })

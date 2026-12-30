@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import * as api from '../api/wails'
 import type { RepoBrief } from '../api/wails'
 import { useWorkspaceStore } from '../stores/workspace'
+import { formatWorktreeLabel, normalizeRepoPathKey, pathsEqual } from '../utils/worktreeHelpers'
 
 const props = defineProps<{
   open: boolean
@@ -57,47 +58,109 @@ onMounted(() => {
 })
 
 interface PaletteEntry {
-  kind: 'open' | 'branch' | 'scan'
+  kind: 'open' | 'worktree' | 'branch' | 'scan'
   badge: string
   title: string
   subtitle: string
   run: () => void | Promise<unknown>
 }
 
+function baseDirName(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts[parts.length - 1] || path
+}
+
 const items = computed<PaletteEntry[]>(() => {
   const q = query.value.trim().toLowerCase()
   const list: PaletteEntry[] = []
 
-  for (const rp of ws.openRepos) {
-    const tab = ws.repoTabs[rp]
-    const isNonGit = Boolean(tab?.snapshot?.notGitRepo)
-    const br = tab?.snapshot?.currentBranch || ''
-    const ch = tab?.snapshot?.changes.length || 0
+  for (const mp of ws.openRepos) {
+    const mainTab = ws.repoTabs[mp] || Object.entries(ws.repoTabs).find(([k]) => pathsEqual(k, mp))?.[1]
+    const mainName = mainTab?.repoName || baseDirName(mp)
+    const mainKey = normalizeRepoPathKey(mp)
+    const remembered = mainKey ? ws.activeWorktreeByMainRepo[mainKey] : ''
+    const isActiveGroup = Boolean(ws.activeRepoPath && pathsEqual(ws.mainRepoPathFor(ws.activeRepoPath), mp))
+    const groupCurrentPath = isActiveGroup ? ws.activeRepoPath : remembered || mp
+    const isLinkedActive = !pathsEqual(groupCurrentPath, mp)
+    const groupCurrentTab =
+      ws.repoTabs[groupCurrentPath] ||
+      Object.entries(ws.repoTabs).find(([k]) => pathsEqual(k, groupCurrentPath))?.[1]
+    const activeTab = isLinkedActive ? groupCurrentTab : groupCurrentTab || mainTab
+    const worktrees = ws.worktreesForMainRepo(mp)
+    const activeWtInfo = isLinkedActive ? worktrees.find((wt) => pathsEqual(wt.path, groupCurrentPath)) : null
+    const isNonGit = Boolean(mainTab?.snapshot?.notGitRepo)
+    const br = activeTab?.snapshot?.currentBranch || (activeWtInfo ? formatWorktreeLabel(activeWtInfo) : '')
+    const changeCountPart = activeTab?.snapshot ? `${activeTab.snapshot.changes.length} 改动 · ` : ''
+
     list.push({
       kind: 'open',
       badge: isNonGit ? '文件夹' : '已打开',
-      title: tab?.repoName || rp.split('/').pop() || rp,
-      subtitle: isNonGit ? `普通文件夹 · ${rp}` : `${br ? `${br} · ` : ''}${ch} 改动 · ${rp}`,
-      run: () => ws.switchRepo(rp)
+      title: mainName,
+      subtitle: isNonGit
+        ? `普通文件夹 · ${mp}`
+        : isLinkedActive
+          ? `Worktree · ${br || baseDirName(groupCurrentPath)} · ${changeCountPart}${groupCurrentPath}`
+          : `${br ? `${br} · ` : ''}${changeCountPart}${mp}`,
+      run: () => ws.switchRepo(mp)
     })
-  }
 
-  if (ws.activeSnapshot) {
-    for (const br of ws.activeSnapshot.localBranches) {
-      if (!br.isCurrent) {
+    if (!isNonGit) {
+      for (const wt of worktrees) {
+        if (wt.isPrunable) continue
+        if (pathsEqual(wt.path, ws.activeRepoPath) || pathsEqual(wt.path, groupCurrentPath)) continue
+        const label = formatWorktreeLabel(wt)
         list.push({
-          kind: 'branch',
-          badge: '切分支',
-          title: br.name,
-          subtitle: `在 ${ws.activeTab?.repoName} 中切换`,
-          run: () => ws.runGitOp((r) => api.checkoutBranch(r, br.name))
+          kind: 'worktree',
+          badge: 'Worktree',
+          title: wt.isMain ? `${label}（主仓）` : label,
+          subtitle: `${mainName} · ${label} · ${wt.path}`,
+          run: () => ws.switchWorktree(mp, wt.path)
         })
       }
     }
   }
 
+  if (ws.activeSnapshot) {
+    for (const br of ws.activeSnapshot.localBranches) {
+      if (!br.isCurrent) {
+        const occupiedWt = ws.worktreeForBranch(br.name, true)
+        if (occupiedWt) {
+          list.push({
+            kind: 'branch',
+            badge: '跳转 WT',
+            title: br.name,
+            subtitle: `已在 Worktree 打开 · ${occupiedWt.path}`,
+            run: () => {
+              ws.showNotice({ type: 'info', message: `已切换到分支 ${br.name} 所在的 Worktree` })
+              return ws.switchWorktree(ws.activeMainRepoPath, occupiedWt.path)
+            }
+          })
+        } else {
+          list.push({
+            kind: 'branch',
+            badge: '切分支',
+            title: br.name,
+            subtitle: `在 ${ws.activeTab?.repoName} 中切换`,
+            run: () => ws.runGitOp((r) => api.checkoutBranch(r, br.name))
+          })
+        }
+      }
+    }
+  }
+
+  const openPathKeys = new Set<string>()
+  for (const mp of ws.openRepos) {
+    const mainKey = normalizeRepoPathKey(mp)
+    if (mainKey) openPathKeys.add(mainKey)
+    for (const wp of ws.groupWorktreePaths(mp)) {
+      const wtKey = normalizeRepoPathKey(wp)
+      if (wtKey) openPathKeys.add(wtKey)
+    }
+  }
+
   for (const sr of scannedRepos.value) {
-    if (!ws.openRepos.includes(sr.path)) {
+    const scanKey = normalizeRepoPathKey(sr.path)
+    if (!scanKey || !openPathKeys.has(scanKey)) {
       list.push({
         kind: 'scan',
         badge: '导入工程',
@@ -171,7 +234,7 @@ function onKeyDown(e: KeyboardEvent) {
           ref="inputRef"
           v-model="query"
           type="text"
-          placeholder="搜索已打开工程、工作区仓库或当前仓库本地分支..."
+          placeholder="搜索已打开工程、Worktree、工作区仓库或本地分支..."
           class="flex-1 bg-transparent text-[13.5px] focus:outline-none"
           style="color: var(--gk-text);"
           @keydown="onKeyDown"
@@ -244,9 +307,17 @@ function onKeyDown(e: KeyboardEvent) {
             <span
               class="px-1.5 py-0.5 rounded text-xs shrink-0"
               :style="{
-                background: 'var(--gk-inset)',
-                border: '1px solid var(--gk-border)',
-                color: it.kind === 'open' ? 'var(--gk-teal)' : it.kind === 'scan' ? 'var(--gk-blue)' : 'var(--gk-amber)'
+                background: it.kind === 'worktree' || it.badge === '跳转 WT' ? 'rgba(63, 182, 198, 0.14)' : 'var(--gk-inset)',
+                border:
+                  it.kind === 'worktree' || it.badge === '跳转 WT'
+                    ? '1px solid rgba(63, 182, 198, 0.4)'
+                    : '1px solid var(--gk-border)',
+                color:
+                  it.kind === 'open' || it.kind === 'worktree' || it.badge === '跳转 WT'
+                    ? 'var(--gk-teal)'
+                    : it.kind === 'scan'
+                      ? 'var(--gk-blue)'
+                      : 'var(--gk-amber)'
               }"
             >
               {{ it.badge }}

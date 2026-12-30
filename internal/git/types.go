@@ -94,6 +94,8 @@ type RepoSnapshot struct {
 	Behind         int             `json:"behind"`
 	Remotes        []string        `json:"remotes"`
 	State          RepoState       `json:"state"`
+	MainRepoPath   string          `json:"mainRepoPath"`
+	Worktrees      []WorktreeInfo  `json:"worktrees"`
 	LocalBranches  []BranchInfo    `json:"localBranches"`
 	RemoteBranches []BranchInfo    `json:"remoteBranches"`
 	Stashes        []StashEntry    `json:"stashes"`
@@ -174,4 +176,56 @@ type FileHistoryResult struct {
 	EndLine   int                `json:"endLine"`
 	Entries   []FileHistoryEntry `json:"entries"`
 	HasMore   bool               `json:"hasMore"`
+}
+
+// WorktreeInfo represents a single Git worktree entry parsed from `git worktree list --porcelain`.
+type WorktreeInfo struct {
+	Path        string `json:"path"`
+	Head        string `json:"head"`
+	Branch      string `json:"branch"`
+	BranchRef   string `json:"branchRef"`
+	IsMain      bool   `json:"isMain"`
+	IsCurrent   bool   `json:"isCurrent"`
+	IsDetached  bool   `json:"isDetached"`
+	IsLocked    bool   `json:"isLocked"`
+	LockReason  string `json:"lockReason"`
+	IsPrunable  bool   `json:"isPrunable"`
+	PruneReason string `json:"pruneReason"`
+}
+
+// WorktreeCreateRequest specifies parameters for creating a new Git worktree.
+type WorktreeCreateRequest struct {
+	RepoPath     string `json:"repoPath"`
+	TargetPath   string `json:"targetPath"`
+	Mode         string `json:"mode"` // "new-branch" | "existing-local" | "remote-tracking"
+	BranchName   string `json:"branchName"`
+	StartPoint   string `json:"startPoint"`
+	CopyEnvFiles bool   `json:"copyEnvFiles"`
+}
+
+// WorktreeCreateResult reports the outcome of creating a worktree and any copied root env files.
+type WorktreeCreateResult struct {
+	Result         OpResult `json:"result"`
+	Path           string   `json:"path"`
+	Branch         string   `json:"branch"`
+	CopiedEnvFiles []string `json:"copiedEnvFiles"`
+}
+
+// WorktreeRemoveRequest specifies parameters for removing a Git worktree and optionally deleting its branch.
+type WorktreeRemoveRequest struct {
+	MainRepoPath      string `json:"mainRepoPath"`
+	TargetPath        string `json:"targetPath"`
+	Force             bool   `json:"force"`
+	DeleteBranch      bool   `json:"deleteBranch"`
+	ForceDeleteBranch bool   `json:"forceDeleteBranch"`
+}
+
+// WorktreeStatusSummary summarizes pre-removal safety checks for a worktree.
+type WorktreeStatusSummary struct {
+	Exists            bool   `json:"exists"`
+	ChangeCount       int    `json:"changeCount"`
+	UntrackedCount    int    `json:"untrackedCount"`
+	BranchMerged      bool   `json:"branchMerged"`
+	IsProtectedBranch bool   `json:"isProtectedBranch"`
+	Branch            string `json:"branch"`
 }

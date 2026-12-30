@@ -120,6 +120,9 @@ func classifyGitError(stderr, stdout string) (string, string) {
 		strings.Contains(combined, "could not read password") ||
 		strings.Contains(combined, "terminal prompts disabled"):
 		return "auth_required", "远端鉴权失败（可能需要输入密码/私钥口令或确认 SSH 主机指纹）"
+	case strings.Contains(combined, "already checked out at") ||
+		strings.Contains(combined, "already used by worktree at"):
+		return "worktree_branch_in_use", "该分支已被其他 Worktree 检出，请直接切换到对应 Worktree"
 	case strings.Contains(combined, "conflict") ||
 		strings.Contains(combined, "merge conflict") ||
 		strings.Contains(combined, "could not apply") && strings.Contains(combined, "after resolving"):

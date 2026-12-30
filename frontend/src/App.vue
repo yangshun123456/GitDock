@@ -7,8 +7,9 @@ import { useTerminalStore } from './stores/terminal'
 import { useProxyStore } from './stores/proxy'
 import { isCopyRelPathShortcut, isModPressed, isProjectSearchShortcut, modKeyLabel } from './utils/platform'
 import { pruneNestedPaths } from './utils/fileTreeClipboard'
+import { buildCloseGroupSummary, formatWorktreeLabel, pathsEqual } from './utils/worktreeHelpers'
 
-import TopRepoTabs from './components/TopRepoTabs.vue'
+import TopRepoTabs, { type OpenCreateWorktreePayload } from './components/TopRepoTabs.vue'
 import MainToolbar from './components/MainToolbar.vue'
 import LeftSidebar from './components/LeftSidebar.vue'
 import LeftIconRail from './components/LeftIconRail.vue'
@@ -27,6 +28,8 @@ import CloneRepoModal from './components/CloneRepoModal.vue'
 import ProjectSearchModal from './components/ProjectSearchModal.vue'
 import GitHistoryModal from './components/GitHistoryModal.vue'
 import GitLogDrawer from './components/GitLogDrawer.vue'
+import CreateWorktreeModal from './components/CreateWorktreeModal.vue'
+import ManageWorktreesModal from './components/ManageWorktreesModal.vue'
 
 const ws = useWorkspaceStore()
 const term = useTerminalStore()
@@ -73,6 +76,26 @@ function openRangeGitHistoryModal(filePath: string, startLine: number, endLine: 
 }
 const createBranchOpen = ref(false)
 const createStashOpen = ref(false)
+const createWorktreeState = reactive<{
+  open: boolean
+  mainRepoPath: string
+  initialMode: 'new-branch' | 'existing-local' | 'remote-tracking'
+  initialBranch: string
+  initialStartPoint: string
+}>({
+  open: false,
+  mainRepoPath: '',
+  initialMode: 'new-branch',
+  initialBranch: '',
+  initialStartPoint: ''
+})
+const manageWorktreesState = reactive<{
+  open: boolean
+  mainRepoPath: string
+}>({
+  open: false,
+  mainRepoPath: ''
+})
 const settingsOpen = ref(false)
 const settingsInitialSection = ref<SettingsTab>('appearance')
 const aiModalOpen = ref(false)
@@ -126,6 +149,37 @@ function openSettingsPage(section: SettingsTab = 'appearance') {
 function openCloneModal() {
   settingsOpen.value = false
   cloneModalOpen.value = true
+}
+
+function openCreateWorktreeModal(payload: OpenCreateWorktreePayload) {
+  const mainPath = ws.mainRepoPathFor(payload.mainRepoPath || ws.activeMainRepoPath || ws.activeRepoPath)
+  if (!mainPath) return
+  manageWorktreesState.open = false
+  createWorktreeState.mainRepoPath = mainPath
+  createWorktreeState.initialMode = payload.initialMode || 'new-branch'
+  createWorktreeState.initialBranch = payload.initialBranch || ''
+  createWorktreeState.initialStartPoint = payload.initialStartPoint || ''
+  createWorktreeState.open = true
+}
+
+function openManageWorktreesModal(mainRepoPath: string) {
+  const mainPath = ws.mainRepoPathFor(mainRepoPath || ws.activeMainRepoPath || ws.activeRepoPath)
+  if (!mainPath) return
+  createWorktreeState.open = false
+  manageWorktreesState.mainRepoPath = mainPath
+  manageWorktreesState.open = true
+}
+
+function handleManageOpenCreate() {
+  const mainPath = manageWorktreesState.mainRepoPath
+  manageWorktreesState.open = false
+  if (mainPath) {
+    openCreateWorktreeModal({ mainRepoPath: mainPath })
+  }
+}
+
+function handleWorktreeCreated() {
+  settingsOpen.value = false
 }
 
 function openAIAssistantModal(mode: 'assistant' | 'review' = 'assistant') {
@@ -417,7 +471,23 @@ watch(
   }
 )
 
+function isFileDragEvent(ev: DragEvent): boolean {
+  const dt = ev.dataTransfer
+  if (!dt) return false
+  if (dt.files && dt.files.length > 0) return true
+  if (!dt.types) return false
+  return Array.from(dt.types).includes('Files')
+}
+
+function onGlobalFileDragPrevent(ev: DragEvent) {
+  if (!isFileDragEvent(ev)) return
+  ev.preventDefault()
+}
+
 onMounted(async () => {
+  // Prevent WKWebView from navigating directly to dropped local files (which causes garbled file:// views)
+  window.addEventListener('dragover', onGlobalFileDragPrevent)
+  window.addEventListener('drop', onGlobalFileDragPrevent)
   term.initListeners()
   void proxy.init()
   await ws.initApp()
@@ -467,6 +537,8 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   proxy.dispose()
+  window.removeEventListener('dragover', onGlobalFileDragPrevent)
+  window.removeEventListener('drop', onGlobalFileDragPrevent)
   window.removeEventListener('keydown', onGlobalKeydown, true)
   window.removeEventListener('focus', onWindowFocus)
   if (autoFetchTimer) {
@@ -835,25 +907,79 @@ function requestDropStash(stashRef: string, message: string) {
   })
 }
 
+function baseDirName(path: string): string {
+  const parts = path.replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts[parts.length - 1] || path
+}
+
+function hasRunningInWorktree(path: string): boolean {
+  return term.hasRunningInRepo(path) || term.runningRepos.some((rp) => pathsEqual(rp, path))
+}
+
+function closeGroupTerminalSessions(groupPaths: string[]) {
+  const seen = new Set<string>()
+  const targets: string[] = []
+  const add = (p: string) => {
+    if (!p || seen.has(p)) return
+    seen.add(p)
+    targets.push(p)
+  }
+  for (const p of groupPaths) {
+    add(p)
+    for (const s of term.sessions) {
+      if (pathsEqual(s.repoPath, p)) add(s.repoPath)
+    }
+    for (const rp of term.runningRepos) {
+      if (pathsEqual(rp, p)) add(rp)
+    }
+  }
+  return Promise.all(targets.map((p) => term.closeRepoSessions(p)))
+}
+
 function requestCloseRepo(repoPath: string) {
-  const dirty = ws.hasDirtyInRepo(repoPath)
-  const running = term.hasRunningInRepo(repoPath)
-  if (!dirty && !running) {
-    void term.closeRepoSessions(repoPath)
-    void ws.closeRepo(repoPath)
+  const mainPath = ws.mainRepoPathFor(repoPath) || repoPath
+  if (!mainPath) return
+  const groupPaths = ws.groupWorktreePaths(mainPath)
+  const mainTab =
+    ws.repoTabs[mainPath] || Object.entries(ws.repoTabs).find(([p]) => pathsEqual(p, mainPath))?.[1]
+  const mainName = mainTab?.repoName || baseDirName(mainPath)
+  const worktrees = ws.worktreesForMainRepo(mainPath)
+  const isNonGit = Boolean(mainTab?.snapshot?.notGitRepo)
+
+  const affectedItems = groupPaths.map((p) => {
+    const wt = worktrees.find((item) => pathsEqual(item.path, p))
+    const pTab =
+      ws.repoTabs[p] || Object.entries(ws.repoTabs).find(([k]) => pathsEqual(k, p))?.[1]
+    const rawLabel = wt
+      ? formatWorktreeLabel(wt)
+      : pTab?.snapshot?.currentBranch || baseDirName(p)
+    const label = isNonGit
+      ? mainName
+      : wt?.isMain || pathsEqual(p, mainPath)
+        ? `${rawLabel}（主仓）`
+        : rawLabel
+    return {
+      label,
+      dirty: ws.hasDirtyInRepo(p),
+      running: hasRunningInWorktree(p)
+    }
+  })
+
+  const message = buildCloseGroupSummary(mainName, affectedItems)
+  if (!message) {
+    void closeGroupTerminalSessions(groupPaths)
+    void ws.closeRepoGroup(mainPath)
     return
   }
-  const reasons: string[] = []
-  if (dirty) reasons.push('存在未保存的代码修改')
-  if (running) reasons.push('终端仍有运行中的后台任务')
+
   openConfirm({
-    title: '确认关闭工程标签',
-    message: `工程「${ws.repoTabs[repoPath]?.repoName || repoPath}」${reasons.join('且')}。\n关闭后未保存的修改和后台终端会话将被终止。`,
+    title: groupPaths.length >= 2 ? '确认关闭工程及全部 Worktree 标签' : '确认关闭工程标签',
+    message,
     confirmLabel: '仍要关闭',
     danger: true,
     onConfirm: async () => {
-      await term.closeRepoSessions(repoPath)
-      await ws.closeRepo(repoPath)
+      await closeGroupTerminalSessions(groupPaths)
+      await ws.closeRepoGroup(mainPath)
     }
   })
 }
@@ -1058,6 +1184,8 @@ async function runSuggestedAuthCommand() {
       @open-palette="paletteOpen = true"
       @open-clone="openCloneModal"
       @request-close-repo="requestCloseRepo"
+      @open-create-worktree="openCreateWorktreeModal"
+      @open-manage-worktrees="openManageWorktreesModal"
       @toggle-settings="settingsOpen ? (settingsOpen = false) : openSettingsPage('appearance')"
       @close-settings="settingsOpen = false"
     />
@@ -1157,6 +1285,7 @@ async function runSuggestedAuthCommand() {
         :ai-open="aiModalOpen"
         @open-palette="paletteOpen = true"
         @open-create-branch="openCreateBranchModal('')"
+        @open-create-worktree="openCreateWorktreeModal"
         @open-create-stash="openCreateStashModal"
         @request-soft-undo="requestSoftUndo"
         @request-push="openPushPreview('')"
@@ -1308,6 +1437,7 @@ async function runSuggestedAuthCommand() {
               @request-rebase-branch="requestRebaseBranch"
               @request-create-branch="openCreateBranchModal"
               @request-rename-branch="openRenameBranchModal"
+              @open-create-worktree="openCreateWorktreeModal"
               @request-push="openPushPreview('')"
               @open-create-stash="openCreateStashModal"
               @request-drop-stash="requestDropStash"
@@ -1880,5 +2010,22 @@ async function runSuggestedAuthCommand() {
     />
 
     <CloneRepoModal :open="cloneModalOpen" @close="cloneModalOpen = false" />
+
+    <CreateWorktreeModal
+      :open="createWorktreeState.open"
+      :main-repo-path="createWorktreeState.mainRepoPath"
+      :initial-mode="createWorktreeState.initialMode"
+      :initial-branch="createWorktreeState.initialBranch"
+      :initial-start-point="createWorktreeState.initialStartPoint"
+      @close="createWorktreeState.open = false"
+      @created="handleWorktreeCreated"
+    />
+
+    <ManageWorktreesModal
+      :open="manageWorktreesState.open"
+      :main-repo-path="manageWorktreesState.mainRepoPath"
+      @close="manageWorktreesState.open = false"
+      @open-create="handleManageOpenCreate"
+    />
   </div>
 </template>

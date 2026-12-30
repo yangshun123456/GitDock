@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import * as api from '../api/wails'
 import { getExternalFilePath, isExternalFileKey, makeExternalFileKey, resolveRepoRelativeIfInside } from '../utils/externalFile'
+import { findWorktreeForBranch, normalizeRepoPathKey, pathsEqual, remoteRefToLocalBranch } from '../utils/worktreeHelpers'
 import type {
   AIConfig,
   ChangedFile,
@@ -10,7 +11,9 @@ import type {
   OpResult,
   PullStrategy,
   RepoSnapshot,
-  TextFileContent
+  TextFileContent,
+  WorktreeInfo,
+  WorktreePrefs
 } from '../api/wails'
 
 export type SelectedNode =
@@ -155,6 +158,13 @@ export const useWorkspaceStore = defineStore('workspace', {
     envInfo: null as EnvInfo | null,
     openRepos: [] as string[],
     activeRepoPath: '' as string,
+    activeWorktreeByMainRepo: {} as Record<string, string>,
+    worktreePrefs: {
+      copyEnvFiles: false,
+      inheritNeverCommit: false
+    } as WorktreePrefs,
+    repoWorktrees: {} as Record<string, WorktreeInfo[]>,
+    mainRepoByWorktree: {} as Record<string, string>,
     repoTabs: {} as Record<string, RepoTabState>,
     theme: 'dark' as 'dark' | 'light',
     uiFontSize: 14,
@@ -169,7 +179,8 @@ export const useWorkspaceStore = defineStore('workspace', {
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: '',
       model: 'deepseek-chat',
-      commitStyle: 'conventional-zh'
+      commitStyle: 'conventional-zh',
+      detailedCommit: false
     } as AIConfig,
     defaultScanDir: '' as string,
     leftTab: 'git' as 'git' | 'files',
@@ -244,8 +255,84 @@ export const useWorkspaceStore = defineStore('workspace', {
       return isLocal || Boolean(cfg.apiKey?.trim())
     },
     hasDirtyInRepo: (state) => (repoPath: string): boolean => {
-      const tab = state.repoTabs[repoPath]
-      return tab ? Object.keys(tab.dirtyFiles).length > 0 : false
+      if (!repoPath) return false
+      const exactTab = state.repoTabs[repoPath]
+      if (exactTab) return Object.keys(exactTab.dirtyFiles).length > 0
+      for (const key of Object.keys(state.repoTabs)) {
+        if (pathsEqual(key, repoPath) && Object.keys(state.repoTabs[key].dirtyFiles).length > 0) {
+          return true
+        }
+      }
+      return false
+    },
+    mainRepoPathFor: (state) => (repoPath: string): string => {
+      if (!repoPath) return ''
+      const key = normalizeRepoPathKey(repoPath)
+      if (key && state.mainRepoByWorktree[key]) {
+        return state.mainRepoByWorktree[key]
+      }
+      const tabMain = state.repoTabs[repoPath]?.snapshot?.mainRepoPath
+      if (tabMain) return tabMain
+      return repoPath
+    },
+    activeMainRepoPath(): string {
+      return this.activeRepoPath ? this.mainRepoPathFor(this.activeRepoPath) : ''
+    },
+    worktreesForMainRepo: (state) => (mainRepoPath: string): WorktreeInfo[] => {
+      if (!mainRepoPath) return []
+      const key = normalizeRepoPathKey(mainRepoPath)
+      return key ? state.repoWorktrees[key] || [] : []
+    },
+    worktreeForBranch(): (branchName: string, excludeCurrent?: boolean) => WorktreeInfo | null {
+      return (branchName: string, excludeCurrent = false): WorktreeInfo | null => {
+        const mainPath = this.activeMainRepoPath
+        if (!mainPath) return null
+        const list = this.worktreesForMainRepo(mainPath)
+        return findWorktreeForBranch(list, branchName, excludeCurrent ? this.activeRepoPath : undefined)
+      }
+    },
+    worktreeForRemoteBranch(): (remoteRef: string) => WorktreeInfo | null {
+      return (remoteRef: string): WorktreeInfo | null => {
+        const localBranch = remoteRefToLocalBranch(remoteRef)
+        if (!localBranch) return null
+        return this.worktreeForBranch(localBranch, true)
+      }
+    },
+    groupWorktreePaths: (state) => (mainRepoPath: string): string[] => {
+      if (!mainRepoPath) return []
+      const mainKey = normalizeRepoPathKey(mainRepoPath)
+      if (!mainKey) return []
+      const result: string[] = []
+      const seen = new Set<string>()
+      const add = (p: string) => {
+        const k = normalizeRepoPathKey(p)
+        if (!k || seen.has(k)) return
+        seen.add(k)
+        result.push(p)
+      }
+      add(mainRepoPath)
+      for (const wt of state.repoWorktrees[mainKey] || []) {
+        if (wt.path) add(wt.path)
+      }
+      for (const tabPath of Object.keys(state.repoTabs)) {
+        const tabKey = normalizeRepoPathKey(tabPath)
+        const mappedMain =
+          (tabKey ? state.mainRepoByWorktree[tabKey] : '') || state.repoTabs[tabPath]?.snapshot?.mainRepoPath || ''
+        if (mappedMain && pathsEqual(mappedMain, mainRepoPath)) {
+          add(tabPath)
+        }
+      }
+      const remembered = state.activeWorktreeByMainRepo[mainKey]
+      if (remembered) add(remembered)
+      return result
+    },
+    hasDirtyInGroup(): (mainRepoPath: string) => boolean {
+      return (mainRepoPath: string): boolean => {
+        for (const p of this.groupWorktreePaths(mainRepoPath)) {
+          if (this.hasDirtyInRepo(p)) return true
+        }
+        return false
+      }
     },
     canNavigateCodeBack(): boolean {
       return Boolean(this.activeTab && this.activeTab.codeNavBack.length > 0)
@@ -422,27 +509,93 @@ export const useWorkspaceStore = defineStore('workspace', {
           baseUrl: saved.ai.baseUrl || 'https://api.deepseek.com/v1',
           apiKey: saved.ai.apiKey || '',
           model: saved.ai.model || 'deepseek-chat',
-          commitStyle: saved.ai.commitStyle || 'conventional-zh'
+          commitStyle: saved.ai.commitStyle || 'conventional-zh',
+          detailedCommit: Boolean(saved.ai.detailedCommit)
         }
       }
       this.defaultScanDir = saved.defaultScanDir || env?.defaultScanDir || ''
 
+      const nextActiveWt: Record<string, string> = {}
+      if (saved.activeWorktreeByMainRepo && typeof saved.activeWorktreeByMainRepo === 'object') {
+        for (const [k, v] of Object.entries(saved.activeWorktreeByMainRepo)) {
+          const nk = normalizeRepoPathKey(k)
+          if (nk && typeof v === 'string' && v.trim()) {
+            nextActiveWt[nk] = v
+          }
+        }
+      }
+      this.activeWorktreeByMainRepo = nextActiveWt
+      this.worktreePrefs = {
+        copyEnvFiles: Boolean(saved.worktreePrefs?.copyEnvFiles),
+        inheritNeverCommit: Boolean(saved.worktreePrefs?.inheritNeverCommit)
+      }
+
       const validRepos: string[] = []
+      const validRepoKeys = new Set<string>()
+      const restoredMainByWt: Record<string, string> = {}
       for (const p of saved.openRepos || []) {
         try {
           const info = await api.resolveWorkspaceDir(p)
-          if (info?.path && !validRepos.includes(info.path)) {
-            validRepos.push(info.path)
-            this.repoTabs[info.path] = createEmptyTabState(info.path)
+          if (!info?.path) continue
+          const groupMain = info.mainRepoPath || info.path
+          const mainKey = normalizeRepoPathKey(groupMain)
+          const pathKey = normalizeRepoPathKey(info.path)
+          if (!mainKey) continue
+          if (!validRepoKeys.has(mainKey)) {
+            validRepoKeys.add(mainKey)
+            validRepos.push(groupMain)
+            if (!this.repoTabs[groupMain]) {
+              this.repoTabs[groupMain] = createEmptyTabState(groupMain)
+            }
+          }
+          restoredMainByWt[mainKey] = groupMain
+          if (pathKey && pathKey !== mainKey) {
+            restoredMainByWt[pathKey] = groupMain
+            if (!this.repoTabs[info.path]) {
+              this.repoTabs[info.path] = createEmptyTabState(info.path)
+            }
+            if (!this.activeWorktreeByMainRepo[mainKey]) {
+              this.activeWorktreeByMainRepo[mainKey] = info.path
+            }
           }
         } catch {
           // Drop missing or inaccessible folders silently on restore
         }
       }
+      this.mainRepoByWorktree = restoredMainByWt
       this.openRepos = validRepos
       if (validRepos.length > 0) {
-        const target = validRepos.includes(saved.activeRepo) ? saved.activeRepo : validRepos[0]
-        await this.switchRepo(target)
+        let restoredGroup = ''
+        let restoredTarget = ''
+        if (saved.activeRepo) {
+          try {
+            const activeInfo = await api.resolveWorkspaceDir(saved.activeRepo)
+            if (activeInfo?.path) {
+              const activeMain = activeInfo.mainRepoPath || activeInfo.path
+              const matchedMain = validRepos.find((r) => pathsEqual(r, activeMain))
+              if (matchedMain) {
+                restoredGroup = matchedMain
+                restoredTarget = activeInfo.path
+              }
+            }
+          } catch {
+            // Fall back to matching restored mapping or first open repo
+          }
+          if (!restoredGroup) {
+            const savedKey = normalizeRepoPathKey(saved.activeRepo)
+            const mappedMain = savedKey ? this.mainRepoByWorktree[savedKey] : ''
+            const matchedMain = validRepos.find((r) => pathsEqual(r, mappedMain || saved.activeRepo))
+            if (matchedMain) {
+              restoredGroup = matchedMain
+              restoredTarget = saved.activeRepo
+            }
+          }
+        }
+        if (restoredGroup && restoredTarget) {
+          await this.switchWorktree(restoredGroup, restoredTarget)
+        } else {
+          await this.switchRepo(validRepos[0])
+        }
       }
     },
 
@@ -459,6 +612,8 @@ export const useWorkspaceStore = defineStore('workspace', {
           rightPanelWidth: this.rightPanelWidth,
           defaultPullStrategy: this.defaultPullStrategy,
           neverCommitFiles: this.neverCommitFiles,
+          activeWorktreeByMainRepo: { ...this.activeWorktreeByMainRepo },
+          worktreePrefs: { ...this.worktreePrefs },
           ai: { ...this.aiConfig }
         })
       } catch {
@@ -560,27 +715,196 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.showNotice({ type: 'info', message: '已清空当前仓库的「永不提交文件」列表' })
     },
 
+    syncWorktreesFromSnapshot(snap: RepoSnapshot) {
+      if (!snap || !snap.repoPath) return
+      const repoKey = normalizeRepoPathKey(snap.repoPath)
+      const inferredFromList = Array.isArray(snap.worktrees) ? snap.worktrees.find((wt) => wt.isMain)?.path : ''
+      const existingMain = repoKey ? this.mainRepoByWorktree[repoKey] : ''
+      const mainPath = snap.mainRepoPath || inferredFromList || existingMain || snap.repoPath
+      const mainKey = normalizeRepoPathKey(mainPath)
+      if (!mainKey) return
+      this.mainRepoByWorktree[mainKey] = mainPath
+      if (repoKey) {
+        this.mainRepoByWorktree[repoKey] = mainPath
+      }
+      if (!Array.isArray(snap.worktrees)) return
+      if (snap.worktrees.length > 0) {
+        this.repoWorktrees[mainKey] = snap.worktrees.map((wt) => ({ ...wt }))
+        const nextKeys = new Set<string>([mainKey])
+        if (repoKey) nextKeys.add(repoKey)
+        for (const wt of snap.worktrees) {
+          const wtKey = normalizeRepoPathKey(wt.path)
+          if (wtKey) {
+            nextKeys.add(wtKey)
+            this.mainRepoByWorktree[wtKey] = mainPath
+          }
+        }
+        for (const [k, m] of Object.entries(this.mainRepoByWorktree)) {
+          if (pathsEqual(m, mainPath) && !nextKeys.has(k)) {
+            delete this.mainRepoByWorktree[k]
+          }
+        }
+      } else if (snap.notGitRepo) {
+        delete this.repoWorktrees[mainKey]
+      }
+    },
+
+    async refreshWorktrees(repoPath?: string): Promise<WorktreeInfo[]> {
+      const targetPath = repoPath ?? this.activeRepoPath
+      if (!targetPath) return []
+      if (this.repoTabs[targetPath]?.snapshot?.notGitRepo) return []
+      const mainPath = this.mainRepoPathFor(targetPath)
+      if (!mainPath) return []
+      try {
+        const list = await api.listWorktrees(mainPath)
+        if (!Array.isArray(list) || list.length === 0) {
+          return this.worktreesForMainRepo(mainPath)
+        }
+        const resolvedMain = list.find((wt) => wt.isMain)?.path || mainPath
+        if (!this.openRepos.some((p) => pathsEqual(p, resolvedMain) || pathsEqual(p, mainPath))) {
+          return []
+        }
+        const mainKey = normalizeRepoPathKey(resolvedMain)
+        this.repoWorktrees[mainKey] = list.map((wt) => ({ ...wt }))
+        const nextKeys = new Set<string>([mainKey])
+        this.mainRepoByWorktree[mainKey] = resolvedMain
+        for (const wt of list) {
+          const wtKey = normalizeRepoPathKey(wt.path)
+          if (wtKey) {
+            nextKeys.add(wtKey)
+            this.mainRepoByWorktree[wtKey] = resolvedMain
+          }
+        }
+        for (const [k, m] of Object.entries(this.mainRepoByWorktree)) {
+          if (pathsEqual(m, resolvedMain) && !nextKeys.has(k)) {
+            delete this.mainRepoByWorktree[k]
+          }
+        }
+        return this.repoWorktrees[mainKey]
+      } catch {
+        return this.worktreesForMainRepo(mainPath)
+      }
+    },
+
+    async setWorktreePrefs(partial: Partial<WorktreePrefs>) {
+      this.worktreePrefs = {
+        ...this.worktreePrefs,
+        ...partial
+      }
+      await this.persistState()
+    },
+
+    async inheritNeverCommitFiles(mainRepoPath: string, targetPath: string) {
+      if (!mainRepoPath || !targetPath || pathsEqual(mainRepoPath, targetPath)) return
+      const sourceKey =
+        mainRepoPath in this.neverCommitFiles
+          ? mainRepoPath
+          : Object.keys(this.neverCommitFiles).find((k) => pathsEqual(k, mainRepoPath))
+      if (!sourceKey) return
+      const sourceList = this.neverCommitFiles[sourceKey] || []
+      if (sourceList.length === 0) return
+      const targetList = this.neverCommitFiles[targetPath] || []
+      const merged = Array.from(new Set([...targetList, ...sourceList]))
+      this.neverCommitFiles = { ...this.neverCommitFiles, [targetPath]: merged }
+      await this.persistState()
+    },
+
+    async switchWorktree(mainRepoPath: string, targetPath: string) {
+      if (!targetPath) return
+      const effectiveMain = mainRepoPath || this.mainRepoPathFor(targetPath) || targetPath
+      const mainKey = normalizeRepoPathKey(effectiveMain)
+      const targetKey = normalizeRepoPathKey(targetPath)
+      if (!this.repoTabs[targetPath]) {
+        this.repoTabs[targetPath] = createEmptyTabState(targetPath)
+      }
+      if (mainKey) {
+        this.mainRepoByWorktree[mainKey] = effectiveMain
+        this.activeWorktreeByMainRepo[mainKey] = targetPath
+      }
+      if (targetKey) {
+        this.mainRepoByWorktree[targetKey] = effectiveMain
+      }
+      const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+      this.activeRepoPath = targetPath
+      const tab = this.repoTabs[targetPath]
+      const dt = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0
+      tab.lastSwitchMs = Math.max(0.2, Number(dt.toFixed(1)))
+
+      if (tab.activeView === 'code') {
+        this.leftTab = 'files'
+      } else if (tab.activeView === 'git') {
+        this.leftTab = 'git'
+      }
+
+      void this.persistState()
+      await this.refreshRepo(targetPath, Boolean(tab.snapshot))
+    },
+
+    async handleWorktreeRemoved(mainRepoPath: string, targetPath: string) {
+      if (!targetPath) return
+      const effectiveMain = mainRepoPath || this.mainRepoPathFor(targetPath)
+      const mainKey = normalizeRepoPathKey(effectiveMain)
+      const targetKey = normalizeRepoPathKey(targetPath)
+      const wasActive = pathsEqual(this.activeRepoPath, targetPath)
+
+      for (const tabKey of Object.keys(this.repoTabs)) {
+        if (pathsEqual(tabKey, targetPath)) {
+          delete this.repoTabs[tabKey]
+        }
+      }
+      if (targetKey && !pathsEqual(targetPath, effectiveMain)) {
+        delete this.mainRepoByWorktree[targetKey]
+      }
+      if (mainKey && this.repoWorktrees[mainKey]) {
+        this.repoWorktrees[mainKey] = this.repoWorktrees[mainKey].filter((wt) => !pathsEqual(wt.path, targetPath))
+      }
+      if (mainKey && this.activeWorktreeByMainRepo[mainKey] && pathsEqual(this.activeWorktreeByMainRepo[mainKey], targetPath)) {
+        delete this.activeWorktreeByMainRepo[mainKey]
+      }
+
+      if (wasActive && effectiveMain) {
+        await this.switchWorktree(effectiveMain, effectiveMain)
+      } else {
+        await this.persistState()
+      }
+      if (effectiveMain) {
+        await this.refreshWorktrees(effectiveMain)
+      }
+    },
+
     async openRepo(rawPath: string) {
       const cleaned = rawPath.trim().replace(/[/\\]+$/, '') || rawPath.trim()
       if (!cleaned) return
       try {
         const info = await api.resolveWorkspaceDir(cleaned)
         const target = info.path
-        const existed = Boolean(this.repoTabs[target])
-        if (!this.openRepos.includes(target)) {
-          this.openRepos.push(target)
+        const groupKey = info.mainRepoPath || target
+        const isLinked = !pathsEqual(groupKey, target)
+        const existingGroup = this.openRepos.find((p) => pathsEqual(p, groupKey))
+        const canonicalGroup = existingGroup || groupKey
+        const existed = Boolean(this.repoTabs[canonicalGroup])
+        if (!existingGroup) {
+          this.openRepos.push(canonicalGroup)
         }
         if (!existed) {
-          this.repoTabs[target] = createEmptyTabState(target)
+          this.repoTabs[canonicalGroup] = createEmptyTabState(canonicalGroup)
         }
         if (!info.isGitRepo && !existed) {
-          const tab = this.repoTabs[target]
+          const tab = this.repoTabs[canonicalGroup]
           tab.activeView = 'code'
           tab.lastNonTerminalView = 'code'
           this.leftTab = 'files'
           this.leftCollapsed = false
         }
-        await this.switchRepo(target)
+        if (isLinked) {
+          const mainKey = normalizeRepoPathKey(canonicalGroup)
+          const targetKey = normalizeRepoPathKey(target)
+          if (mainKey) this.mainRepoByWorktree[mainKey] = canonicalGroup
+          if (targetKey) this.mainRepoByWorktree[targetKey] = canonicalGroup
+          await this.switchWorktree(canonicalGroup, target)
+        } else {
+          await this.switchRepo(canonicalGroup)
+        }
         await this.persistState()
       } catch (err) {
         this.showNotice({
@@ -617,6 +941,40 @@ export const useWorkspaceStore = defineStore('workspace', {
     },
 
     async switchRepo(repoPath: string) {
+      if (!repoPath) return
+      const mappedMain = this.mainRepoPathFor(repoPath)
+      if (mappedMain && !pathsEqual(mappedMain, repoPath)) {
+        await this.switchWorktree(mappedMain, repoPath)
+        return
+      }
+      const mainKey = normalizeRepoPathKey(repoPath)
+      const remembered = mainKey ? this.activeWorktreeByMainRepo[mainKey] : ''
+      if (remembered && !pathsEqual(remembered, repoPath)) {
+        let known = mainKey ? this.repoWorktrees[mainKey] : undefined
+        const remKey = normalizeRepoPathKey(remembered)
+        const preConfirmed = Boolean(
+          (remKey && this.mainRepoByWorktree[remKey] && pathsEqual(this.mainRepoByWorktree[remKey], repoPath)) ||
+            this.repoTabs[remembered]
+        )
+        if ((!known || known.length === 0) && !preConfirmed) {
+          try {
+            known = await this.refreshWorktrees(repoPath)
+          } catch {
+            known = undefined
+          }
+        }
+        const matchedWt =
+          known && known.length > 0 ? known.find((wt) => pathsEqual(wt.path, remembered) && !wt.isPrunable) : undefined
+        const isValid = known && known.length > 0 ? Boolean(matchedWt) : preConfirmed
+        if (isValid) {
+          await this.switchWorktree(repoPath, matchedWt?.path || remembered)
+          return
+        }
+        if (mainKey) {
+          this.activeWorktreeByMainRepo[mainKey] = repoPath
+        }
+      }
+
       if (!this.repoTabs[repoPath]) {
         this.repoTabs[repoPath] = createEmptyTabState(repoPath)
       }
@@ -636,19 +994,45 @@ export const useWorkspaceStore = defineStore('workspace', {
       await this.refreshRepo(repoPath, Boolean(tab.snapshot))
     },
 
-    async closeRepo(repoPath: string) {
-      const idx = this.openRepos.indexOf(repoPath)
+    async closeRepoGroup(mainRepoPath: string) {
+      const idx = this.openRepos.findIndex((p) => pathsEqual(p, mainRepoPath))
       if (idx < 0) return
+      const canonicalMain = this.openRepos[idx]
+      const mainKey = normalizeRepoPathKey(canonicalMain)
+      const groupPaths = this.groupWorktreePaths(canonicalMain)
+      const groupKeys = new Set(groupPaths.map((p) => normalizeRepoPathKey(p)).filter(Boolean))
+      const wasActiveInGroup = groupKeys.has(normalizeRepoPathKey(this.activeRepoPath))
+
       this.openRepos.splice(idx, 1)
-      delete this.repoTabs[repoPath]
-      if (this.activeRepoPath === repoPath) {
-        const next = this.openRepos[Math.max(0, idx - 1)] || ''
-        this.activeRepoPath = next
-        if (next) {
-          await this.refreshRepo(next, Boolean(this.repoTabs[next]?.snapshot))
+      for (const tabKey of Object.keys(this.repoTabs)) {
+        if (groupKeys.has(normalizeRepoPathKey(tabKey))) {
+          delete this.repoTabs[tabKey]
+        }
+      }
+      if (mainKey) {
+        delete this.repoWorktrees[mainKey]
+        delete this.activeWorktreeByMainRepo[mainKey]
+      }
+      for (const [k, m] of Object.entries(this.mainRepoByWorktree)) {
+        if (groupKeys.has(k) || pathsEqual(m, canonicalMain)) {
+          delete this.mainRepoByWorktree[k]
+        }
+      }
+
+      if (wasActiveInGroup) {
+        const nextMain = this.openRepos[Math.max(0, idx - 1)] || ''
+        if (nextMain) {
+          await this.switchRepo(nextMain)
+        } else {
+          this.activeRepoPath = ''
         }
       }
       await this.persistState()
+    },
+
+    async closeRepo(repoPath: string) {
+      const mainPath = this.mainRepoPathFor(repoPath) || repoPath
+      await this.closeRepoGroup(mainPath)
     },
 
     setActiveView(view: WorkspaceView) {
@@ -771,9 +1155,11 @@ export const useWorkspaceStore = defineStore('workspace', {
           limit: 150,
           skip: 0
         })
+        if (this.repoTabs[targetPath] !== tab) return
         const hadSnap = Boolean(tab.snapshot)
         tab.snapshot = snap
         tab.repoName = snap.repoName || tab.repoName
+        this.syncWorktreesFromSnapshot(snap)
         if (snap.notGitRepo) {
           if (!hadSnap) {
             tab.activeView = 'code'
@@ -811,14 +1197,18 @@ export const useWorkspaceStore = defineStore('workspace', {
             }
           } else {
             try {
-              tab.selectedStashFiles = await api.getStashFiles(tab.repoPath, ref)
+              const stashFiles = await api.getStashFiles(tab.repoPath, ref)
+              if (this.repoTabs[targetPath] !== tab) return
+              tab.selectedStashFiles = stashFiles
             } catch {
+              if (this.repoTabs[targetPath] !== tab) return
               tab.selectedStashFiles = []
             }
           }
         }
         if (tab.activeView === 'git' && tab.openedFile && tab.fileViewTab === 'diff' && !tab.fileEditing) {
           await this.reloadCurrentDiff(tab)
+          if (this.repoTabs[targetPath] !== tab) return
         }
         if (options?.syncFiles) {
           if (targetPath === this.activeRepoPath) {
@@ -827,9 +1217,12 @@ export const useWorkspaceStore = defineStore('workspace', {
           await this.syncOpenCodeFilesFromDisk(tab)
         }
       } catch (err) {
+        if (this.repoTabs[targetPath] !== tab) return
         tab.error = err instanceof Error ? err.message : String(err)
       } finally {
-        tab.loading = false
+        if (this.repoTabs[targetPath] === tab) {
+          tab.loading = false
+        }
       }
     },
 
@@ -1353,29 +1746,42 @@ export const useWorkspaceStore = defineStore('workspace', {
       const targetLine = Math.max(1, line || 1)
       const targetCol = Math.max(1, col || 1)
 
+      const candidates: Array<{ repoPath: string; mainRepoPath: string }> = []
+      const seenCand = new Set<string>()
+      for (const mp of this.openRepos) {
+        for (const wp of this.groupWorktreePaths(mp)) {
+          const wk = normalizeRepoPathKey(wp)
+          if (!wk || seenCand.has(wk)) continue
+          seenCand.add(wk)
+          candidates.push({ repoPath: wp, mainRepoPath: mp })
+        }
+      }
+
       // 0. If the OS opened a directory (e.g. Finder "Open With -> GitDock" or Dock drop),
       // open it as a Git repo when inside one, or in plain folder mode otherwise.
       const isDir = await api.isDirectory(trimmed).catch(() => false)
       if (isDir) {
-        const normTarget = trimmed.replace(/\\/g, '/')
         let matchedRepo = ''
+        let matchedMain = ''
         let matchedSubRel = ''
-        for (const rp of this.openRepos) {
-          const normRepo = rp.replace(/\\/g, '/').replace(/\/+$/, '')
-          if (normTarget === normRepo && rp.length > matchedRepo.length) {
+        for (const cand of candidates) {
+          const rp = cand.repoPath
+          if (pathsEqual(trimmed, rp) && rp.length > matchedRepo.length) {
             matchedRepo = rp
+            matchedMain = cand.mainRepoPath
             matchedSubRel = ''
             continue
           }
           const rel = resolveRepoRelativeIfInside(rp, trimmed)
           if (rel && rp.length > matchedRepo.length) {
             matchedRepo = rp
+            matchedMain = cand.mainRepoPath
             matchedSubRel = rel
           }
         }
         if (matchedRepo) {
-          if (this.activeRepoPath !== matchedRepo) {
-            await this.switchRepo(matchedRepo)
+          if (!pathsEqual(this.activeRepoPath, matchedRepo)) {
+            await this.switchWorktree(matchedMain, matchedRepo)
           }
           if (matchedSubRel && !this.leftCollapsed) {
             this.locateFileInTree(matchedSubRel)
@@ -1393,20 +1799,23 @@ export const useWorkspaceStore = defineStore('workspace', {
         return
       }
 
-      // 1. Prefer an already-open repo containing this file (longest prefix wins for nested repos)
+      // 1. Prefer an already-open repo or linked worktree containing this file (longest prefix wins for nested repos)
       let matchedRepo = ''
+      let matchedMain = ''
       let matchedRel = ''
-      for (const rp of this.openRepos) {
+      for (const cand of candidates) {
+        const rp = cand.repoPath
         const rel = resolveRepoRelativeIfInside(rp, trimmed)
         if (rel && rp.length > matchedRepo.length) {
           matchedRepo = rp
+          matchedMain = cand.mainRepoPath
           matchedRel = rel
         }
       }
 
       if (matchedRepo && matchedRel) {
-        if (this.activeRepoPath !== matchedRepo) {
-          await this.switchRepo(matchedRepo)
+        if (!pathsEqual(this.activeRepoPath, matchedRepo)) {
+          await this.switchWorktree(matchedMain, matchedRepo)
         }
         await this.openCodeTabAt(matchedRel, targetLine, targetCol)
         if (!this.leftCollapsed) {
